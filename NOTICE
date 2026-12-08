@@ -1,0 +1,21 @@
+Yiwei (MDZ)
+Copyright 2026 MDZ
+
+This product is licensed under the Apache License, Version 2.0.
+
+Third-Party Components
+----------------------
+
+1. librime (third_party/librime)
+   License: BSD-3-Clause License
+   Upstream: https://github.com/rime/librime
+
+2. rime-pinyin-simp (third_party/rime-pinyin-simp)
+   License: Apache License, Version 2.0
+   Upstream: https://github.com/rime/rime-pinyin-simp
+
+3. Rust crates (core/Cargo.toml)
+   - snow: Apache-2.0 / MIT / Unlicense
+   - sha2: MIT / Apache-2.0
+   - getrandom: MIT / Apache-2.0
+   - spake2: MIT / Apache-2.0

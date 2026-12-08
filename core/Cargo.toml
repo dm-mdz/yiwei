@@ -2,7 +2,7 @@
 name = "yiwei-core"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "Apache-2.0"
 description = "一苇键鼠共享的核心：三个系统共用的协议、位置关系和按键对照"
 
 [lib]

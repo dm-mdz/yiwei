@@ -11,7 +11,7 @@ BEGIN
       VALUE "FileDescription", "Yiwei key and mouse sharing"
       VALUE "ProductName", "Yiwei"
       VALUE "ProductVersion", "0.1.0"
-      VALUE "LegalCopyright", "MIT License, Yiwei contributors"
+      VALUE "LegalCopyright", "Apache-2.0 License, Copyright 2026 MDZ"
     END
   END
   BLOCK "VarFileInfo"
