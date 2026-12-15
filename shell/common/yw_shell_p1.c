@@ -1036,6 +1036,9 @@ int yw_shell_p1_decode_snapshot(dm_in const uint8 *pu8Buf, dm_in size_t uLen,
     case YW_T_VOICE_FLOAT_BTN:
       (void)dm_tlv_as_u8(&stItem, &pstSnap->u8VoiceFloatBtn);
       break;
+    case YW_T_ASR_MODEL:
+      yw_shell_p1_copy_tlv_utf8(&stItem, pstSnap->acAsrModel, sizeof(pstSnap->acAsrModel));
+      break;
     case YW_T_VOICE_ENABLED:
       (void)dm_tlv_as_u8(&stItem, &pstSnap->u8VoiceEnabled);
       break;
@@ -1270,4 +1273,54 @@ int yw_shell_p1_decode_audio_devs(dm_in const uint8 *pu8Buf, dm_in size_t uLen,
     }
   }
   return (iNext < 0) ? -1 : 0;
+}
+
+static int yw__sh_p1_str_ieq(dm_in const char *pcA, dm_in const char *pcB)
+{
+  size_t uI = 0u;
+
+  if ((NULL == pcA) || (NULL == pcB))
+  {
+    return 0;
+  }
+  while (('\0' != pcA[uI]) && ('\0' != pcB[uI]))
+  {
+    char cA = pcA[uI];
+    char cB = pcB[uI];
+    if (('A' <= cA) && (cA <= 'Z'))
+    {
+      cA = (char)(cA + ('a' - 'A'));
+    }
+    if (('A' <= cB) && (cB <= 'Z'))
+    {
+      cB = (char)(cB + ('a' - 'A'));
+    }
+    if (cA != cB)
+    {
+      return 0;
+    }
+    uI++;
+  }
+  return (pcA[uI] == pcB[uI]) ? 1 : 0;
+}
+
+yw_shell_asr_model_pref_et yw_shell_p1_parse_asr_model_pref(dm_in const char *pcPref)
+{
+  if ((NULL == pcPref) || ('\0' == pcPref[0]) || (0 != yw__sh_p1_str_ieq(pcPref, "auto")))
+  {
+    return YW_SHELL_ASR_PREF_AUTO;
+  }
+  if ((0 != yw__sh_p1_str_ieq(pcPref, "qwen3")) || (0 != yw__sh_p1_str_ieq(pcPref, "qwen3-asr")) ||
+      (0 != yw__sh_p1_str_ieq(pcPref, "qwen3-asr-0.6b-int8")) ||
+      (0 != yw__sh_p1_str_ieq(pcPref, "qwen3-asr-0.6b-int8-yiwei")))
+  {
+    return YW_SHELL_ASR_PREF_QWEN3;
+  }
+  if ((0 != yw__sh_p1_str_ieq(pcPref, "sensevoice")) ||
+      (0 != yw__sh_p1_str_ieq(pcPref, "sensevoice-small")) ||
+      (0 != yw__sh_p1_str_ieq(pcPref, "sensevoice-small-yiwei")))
+  {
+    return YW_SHELL_ASR_PREF_SENSEVOICE;
+  }
+  return YW_SHELL_ASR_PREF_AUTO;
 }

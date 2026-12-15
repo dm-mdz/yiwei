@@ -374,7 +374,7 @@ fi
 GNOME_EXT_STATUS="已跳过（--no-gnome-extension）"
 if [[ "${INSTALL_GNOME_EXTENSION}" -eq 1 ]]; then
   install -d -m 0755 "${GNOME_EXT_DST_DIR}"
-  for ext_file in metadata.json extension.js ctl.js tray.js voicebar.js orb.js stylesheet.css; do
+  for ext_file in metadata.json extension.js ctl.js tray.js voicebar.js orb.js toolboxMenu.js stylesheet.css; do
     if [[ ! -f "${GNOME_EXT_SRC_DIR}/${ext_file}" ]]; then
       echo "error: missing GNOME extension asset ${GNOME_EXT_SRC_DIR}/${ext_file}" >&2
       exit 1

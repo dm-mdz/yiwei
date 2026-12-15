@@ -17,16 +17,36 @@ static void yw_lnx_ctl_cli__usage(void)
   (void)fprintf(
       stderr,
       "Usage: yiwei-ctl [--socket <path>] <voice-toggle | voice-cancel | voice-copy-done |"
-      " voice-dismiss | toggle-lang | panel | panel-settings | panel-toolbox | status |"
-      " capture | capture-long | orb-del | orb-del-word | orb-undo | orb-enter | orb-toggle |"
-      " orb-hide | orb-state | restart | quit | ctx [terms...]>\n");
+      " voice-dismiss | toggle-lang | panel | panel-settings | panel-toolbox | panel-remote-asr |"
+      " status | capture | capture-long | orb-del | orb-del-word | orb-undo | orb-enter |"
+      " orb-toggle | orb-hide | orb-state | orb-toolbox-state | set-voice-lang <0|1|2> |"
+      " set-voice-mic [name] | set-asr-model <auto|qwen3|sensevoice|remote> | restart | quit |"
+      " ctx [terms...]>\n");
+}
+
+static int yw_lnx_ctl_cli__send_and_print(dm_in const char *pcSock, dm_in const char *pcLine,
+                                          dm_in uint32_t u32TimeoutMs)
+{
+  char acReply[YW_LNX_CTL_RESP_MAX];
+  int iRc = yw_linux_ctl_send_cmd(pcSock, pcLine, acReply, sizeof(acReply), u32TimeoutMs);
+
+  if (YW_LNX_CTL_OK != iRc)
+  {
+    (void)fprintf(stderr, "yiwei-ctl: failed (%d)\n", iRc);
+    return 1;
+  }
+  if ('\0' != acReply[0])
+  {
+    (void)printf("%s\n", acReply);
+  }
+  return 0;
 }
 
 int main(int iArgc, char **ppcArgv)
 {
   const char *pcSock = NULL;
   const char *pcCmd = NULL;
-  char acReply[YW_LNX_CTL_RESP_MAX];
+  yw_linux_ctl_cmd_et eSimple = YW_LNX_CTL_CMD_UNKNOWN;
   int iIdx = 1;
   int iRc = YW_LNX_CTL_OK;
 
@@ -47,25 +67,54 @@ int main(int iArgc, char **ppcArgv)
   }
   pcCmd = ppcArgv[iIdx];
 
-  if (YW_LNX_CTL_CMD_UNKNOWN != yw_linux_ctl_parse_cmd_name(pcCmd))
+  eSimple = yw_linux_ctl_parse_cmd_name(pcCmd);
+  if (YW_LNX_CTL_CMD_UNKNOWN != eSimple)
   {
+    uint32_t u32Ms = (YW_LNX_CTL_CMD_ORB_TOOLBOX_STATE == eSimple)
+                         ? 500u
+                         : (uint32_t)YW_LNX_CTL_DEFAULT_TIMEOUT_MS;
     if ((iIdx + 1) != iArgc)
     {
       yw_lnx_ctl_cli__usage();
       return 2;
     }
-    iRc = yw_linux_ctl_send_cmd(pcSock, pcCmd, acReply, sizeof(acReply),
-                                YW_LNX_CTL_DEFAULT_TIMEOUT_MS);
-    if (YW_LNX_CTL_OK != iRc)
+    return yw_lnx_ctl_cli__send_and_print(pcSock, pcCmd, u32Ms);
+  }
+
+  if ((0 == strcmp(pcCmd, "set-voice-lang")) || (0 == strcmp(pcCmd, "set-asr-model")) ||
+      (0 == strcmp(pcCmd, "set-voice-mic")))
+  {
+    char acLine[YW_LNX_CTL_LINE_MAX];
+    yw_linux_ctl_req_st stReq;
+    int iWr = 0;
+
+    if ((0 == strcmp(pcCmd, "set-voice-mic")) && ((iIdx + 1) == iArgc))
     {
-      (void)fprintf(stderr, "yiwei-ctl: failed (%d)\n", iRc);
-      return 1;
+      iWr = snprintf(acLine, sizeof(acLine), "%s", pcCmd);
     }
-    if ('\0' != acReply[0])
+    else if ((iIdx + 2) == iArgc)
     {
-      (void)printf("%s\n", acReply);
+      if ((0 == strcmp(pcCmd, "set-voice-mic")) && ('\0' == ppcArgv[iIdx + 1][0]))
+      {
+        iWr = snprintf(acLine, sizeof(acLine), "%s", pcCmd);
+      }
+      else
+      {
+        iWr = snprintf(acLine, sizeof(acLine), "%s %s", pcCmd, ppcArgv[iIdx + 1]);
+      }
     }
-    return 0;
+    else
+    {
+      yw_lnx_ctl_cli__usage();
+      return 2;
+    }
+    if ((iWr <= 0) || ((size_t)iWr >= sizeof(acLine)) ||
+        (YW_LNX_CTL_OK != yw_linux_ctl_parse_line(acLine, (size_t)iWr, &stReq)))
+    {
+      yw_lnx_ctl_cli__usage();
+      return 2;
+    }
+    return yw_lnx_ctl_cli__send_and_print(pcSock, acLine, 500u);
   }
 
   if (0 == strcmp(pcCmd, "ctx"))

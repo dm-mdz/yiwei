@@ -151,6 +151,7 @@ typedef struct yw_shell_p1_snapshot
   uint8 u8VoiceEnabled;
   uint8 u8VoiceFloatBtn;
   char acVoiceMicDev[128];
+  char acAsrModel[64];
   yw_shell_hotkey_st stHotkey;
   uint16 u16IdleMin;
   char acModelDir[512];
@@ -271,6 +272,16 @@ int yw_shell_p1_decode_dict_ev(dm_in const uint8 *pu8Buf, dm_in size_t uLen,
                                dm_out yw_shell_p1_dict_ev_st *pstOut);
 int yw_shell_p1_decode_audio_devs(dm_in const uint8 *pu8Buf, dm_in size_t uLen,
                                   dm_out yw_shell_p1_audio_dev_list_st *pstOut);
+
+/* ==================== 本地离线 ASR 模型偏好唯一真相源解析 ==================== */
+typedef enum yw_shell_asr_model_pref
+{
+  YW_SHELL_ASR_PREF_AUTO = 0,
+  YW_SHELL_ASR_PREF_QWEN3 = 1,
+  YW_SHELL_ASR_PREF_SENSEVOICE = 2
+} yw_shell_asr_model_pref_et;
+
+yw_shell_asr_model_pref_et yw_shell_p1_parse_asr_model_pref(dm_in const char *pcPref);
 
 #ifdef __cplusplus
 }

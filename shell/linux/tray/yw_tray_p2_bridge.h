@@ -22,6 +22,22 @@ extern "C"
 #endif
 
 #define YW_TRAY_ORB_COPY_TEXT_MAX 4096u
+#define YW_TRAY_REM_OK 0
+#define YW_TRAY_REM_ERR_IO (-1)
+#define YW_TRAY_REM_ERR_NOT_CFG (-2)
+
+typedef struct yw_tray_toolbox_state_in
+{
+  uint8_t bCapEnabled;
+  uint8_t u8VoiceLang;
+  uint8_t au8Pad[2];
+  const char *pcCapHotkey;
+  const char *pcMicDev;
+  const char *pcAsrModel;
+  const char *pcModelDir;
+  const char *pcRemoteJsonPath; /* NULL 时自动解析 XDG_DATA_HOME/yiwei/asr_remote.json */
+  const yw_shell_p1_audio_dev_list_st *pstMics;
+} yw_tray_toolbox_state_in_st;
 
 typedef struct yw_tray_orb_state
 {
@@ -49,6 +65,9 @@ void yw_tray_p2_bridge_trigger_capture(dm_io yw_tray_p2_bridge_t *pstBr, dm_in u
 int yw_tray_p2_bridge_inject_orb_cmd(dm_io yw_tray_p2_bridge_t *pstBr,
                                      dm_in yw_linux_ctl_cmd_et eCmd);
 int yw_tray_p2_bridge_write_orb_state(dm_in const yw_tray_orb_state_st *pstState);
+int yw_tray_p2_bridge_format_toolbox_json(dm_in const yw_tray_toolbox_state_in_st *pstIn,
+                                          dm_out char *pcOut, dm_in size_t uCap);
+int yw_tray_p2_bridge_set_remote_asr_enabled(dm_in uint8_t bEnabled);
 
 #ifdef __cplusplus
 }

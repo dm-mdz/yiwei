@@ -682,11 +682,160 @@ static void yw_tray__on_share_xfer(dm_io void *pvUser, dm_in const yw_shell_shar
   }
 }
 
+static int yw_tray__on_ctl_toolbox_cmd(dm_io yw_tray_app_st *pstApp,
+                                       dm_in const yw_linux_ctl_req_st *pstReq,
+                                       dm_out char *pcReply, dm_in size_t uReplyCap)
+{
+  if (YW_LNX_CTL_CMD_ORB_TOOLBOX_STATE == pstReq->eCmd)
+  {
+    yw_shell_p1_audio_dev_list_st stMics;
+    yw_shell_p2_state_st stP2;
+    yw_tray_toolbox_state_in_st stIn;
+    int32 i32P2St = -1;
+    uint8_t bCapEn = 1u;
+    const char *pcCapHk = "ctrl+shift+a";
+
+    memset(&stMics, 0, sizeof(stMics));
+    memset(&stP2, 0, sizeof(stP2));
+    memset(&stIn, 0, sizeof(stIn));
+    if (NULL != pstApp->pstIpc)
+    {
+      (void)yw_linux_ipc_audio_list_devs(pstApp->pstIpc, &stMics);
+      if ((DM_PLUG_OK == yw_shell_p2_get_state(yw_linux_ipc_raw(pstApp->pstIpc),
+                                               (uint8)YW_CLIENT_ROLE_TRAY_PANEL, &stP2, NULL, 0u,
+                                               &i32P2St, 250u)) &&
+          (0 == i32P2St))
+      {
+        bCapEn = (0u != (stP2.u8Flags & YW_P2_CFG_FLAG_CAP_ENABLED)) ? 1u : 0u;
+        if ('\0' != stP2.acCapHotkey[0])
+        {
+          pcCapHk = stP2.acCapHotkey;
+        }
+      }
+    }
+    stIn.bCapEnabled = bCapEn;
+    stIn.u8VoiceLang = (NULL != pstApp->pstModel) ? pstApp->pstModel->stSnap.u8VoiceLang : 0u;
+    stIn.pcCapHotkey = pcCapHk;
+    stIn.pcMicDev = (NULL != pstApp->pstModel) ? pstApp->pstModel->stSnap.acVoiceMicDev : "";
+    stIn.pcAsrModel = (NULL != pstApp->pstModel) ? pstApp->pstModel->stSnap.acAsrModel : "";
+    stIn.pcModelDir = (NULL != pstApp->pstModel) ? pstApp->pstModel->stSnap.acModelDir : "";
+    stIn.pcRemoteJsonPath = NULL;
+    stIn.pstMics = &stMics;
+    if (0 != yw_tray_p2_bridge_format_toolbox_json(&stIn, pcReply, uReplyCap))
+    {
+      (void)snprintf(pcReply, uReplyCap, "ERR format");
+    }
+    return 1;
+  }
+  if (YW_LNX_CTL_CMD_SET_VOICE_LANG == pstReq->eCmd)
+  {
+    uint8_t u8Lang = (uint8_t)(pstReq->acArg[0] - '0');
+    if ((u8Lang <= 2u) &&
+        (DM_PLUG_OK == yw_linux_ipc_settings_u8(pstApp->pstIpc,
+                                                (uint16_t)YW_SUBOP_SETTINGS_VOICE_LANG,
+                                                (uint16_t)YW_T_VOICE_LANG, u8Lang)))
+    {
+      if (NULL != pstApp->pstModel)
+      {
+        pstApp->pstModel->stSnap.u8VoiceLang = u8Lang;
+      }
+      yw_tray__sync_orb_state(pstApp, 1u);
+      yw_tray__refresh_all(pstApp);
+      (void)snprintf(pcReply, uReplyCap, "OK voice_lang=%u", (unsigned int)u8Lang);
+    }
+    else
+    {
+      (void)snprintf(pcReply, uReplyCap, "ERR voice_lang");
+    }
+    return 1;
+  }
+  if (YW_LNX_CTL_CMD_SET_VOICE_MIC == pstReq->eCmd)
+  {
+    if (DM_PLUG_OK == yw_linux_ipc_settings_str(pstApp->pstIpc,
+                                                (uint16_t)YW_SUBOP_SETTINGS_VOICE_MIC,
+                                                (uint16_t)YW_T_VOICE_MIC_DEV, pstReq->acArg))
+    {
+      if (NULL != pstApp->pstModel)
+      {
+        (void)snprintf(pstApp->pstModel->stSnap.acVoiceMicDev,
+                       sizeof(pstApp->pstModel->stSnap.acVoiceMicDev), "%s", pstReq->acArg);
+      }
+      yw_tray__refresh_all(pstApp);
+      (void)snprintf(pcReply, uReplyCap, "OK voice_mic");
+    }
+    else
+    {
+      (void)snprintf(pcReply, uReplyCap, "ERR voice_mic");
+    }
+    return 1;
+  }
+  if (YW_LNX_CTL_CMD_SET_ASR_MODEL == pstReq->eCmd)
+  {
+    if (0 == strcmp(pstReq->acArg, "remote"))
+    {
+      int iRemRc = yw_tray_p2_bridge_set_remote_asr_enabled(1u);
+      if (YW_TRAY_REM_OK == iRemRc)
+      {
+        yw_tray__refresh_all(pstApp);
+        (void)snprintf(pcReply, uReplyCap, "OK asr_model=remote");
+      }
+      else if (YW_TRAY_REM_ERR_NOT_CFG == iRemRc)
+      {
+        (void)snprintf(pcReply, uReplyCap, "ERR not-configured");
+      }
+      else
+      {
+        (void)snprintf(pcReply, uReplyCap, "ERR remote-save");
+      }
+    }
+    else
+    {
+      const char *pcNorm = (0 == strcmp(pstReq->acArg, "auto")) ? "" : pstReq->acArg;
+      if (YW_TRAY_REM_OK != yw_tray_p2_bridge_set_remote_asr_enabled(0u))
+      {
+        (void)snprintf(pcReply, uReplyCap, "ERR remote-save");
+      }
+      else if (DM_PLUG_OK == yw_linux_ipc_settings_str(pstApp->pstIpc,
+                                                       (uint16_t)YW_SUBOP_SETTINGS_ASR_MODEL,
+                                                       (uint16_t)YW_T_ASR_MODEL, pcNorm))
+      {
+        if (NULL != pstApp->pstModel)
+        {
+          (void)snprintf(pstApp->pstModel->stSnap.acAsrModel,
+                         sizeof(pstApp->pstModel->stSnap.acAsrModel), "%.*s",
+                         (int)(sizeof(pstApp->pstModel->stSnap.acAsrModel) - 1u), pcNorm);
+        }
+        yw_tray__refresh_all(pstApp);
+        (void)snprintf(pcReply, uReplyCap, "OK asr_model=%s", pstReq->acArg);
+      }
+      else
+      {
+        (void)snprintf(pcReply, uReplyCap, "ERR asr_model");
+      }
+    }
+    return 1;
+  }
+  if (YW_LNX_CTL_CMD_PANEL_REMOTE_ASR == pstReq->eCmd)
+  {
+    if (NULL != pstApp->pstPanel)
+    {
+      yw_tray_panel_open_remote_asr(pstApp->pstPanel);
+    }
+    (void)snprintf(pcReply, uReplyCap, "OK panel-remote-asr");
+    return 1;
+  }
+  return 0;
+}
+
 static void yw_tray__on_ctl_cmd(dm_io void *pvUser, dm_in const yw_linux_ctl_req_st *pstReq,
                                 dm_out char *pcReply, dm_in size_t uReplyCap)
 {
   yw_tray_app_st *pstApp = (yw_tray_app_st *)pvUser;
   if ((NULL == pstApp) || (NULL == pstReq))
+  {
+    return;
+  }
+  if (0 != yw_tray__on_ctl_toolbox_cmd(pstApp, pstReq, pcReply, uReplyCap))
   {
     return;
   }

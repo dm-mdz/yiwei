@@ -33,6 +33,8 @@ int yw_win_orb_touch_ptr_alive(dm_in int bTouchActive, dm_in int bInfoOk, dm_in 
 #endif
 #include <windows.h>
 
+#include "yw_win_menu.h"
+
 typedef struct yw_win_float_orb_ops
 {
   void (*pfToggleVoice)(dm_io void *pvUser);
@@ -46,6 +48,13 @@ typedef struct yw_win_float_orb_ops
   void (*pfKeepPartial)(dm_io void *pvUser);
   /* YW-052 可选回调（置 NULL 完全向后兼容）：点回车技能键（ASR 态先保底落字再发回车） */
   void (*pfSendReturn)(dm_io void *pvUser);
+  /* YW-106 可选回调（置 NULL 完全向后兼容）：第 3 颗技能键「快捷小工具与语音设置」分组菜单 */
+  void (*pfQueryToolbox)(dm_io void *pvUser, dm_out yw_win_toolbox_menu_state_st *pstOut);
+  void (*pfTriggerCapture)(dm_io void *pvUser);
+  void (*pfSelectLocalAsrModel)(dm_io void *pvUser, dm_in const char *pcModelToken);
+  void (*pfSelectRemoteAsr)(dm_io void *pvUser);
+  void (*pfOpenRemoteAsrConfig)(dm_io void *pvUser);
+  void (*pfOpenSettings)(dm_io void *pvUser);
 } yw_win_float_orb_ops_st;
 
 typedef struct yw_win_float_orb yw_win_float_orb_t;

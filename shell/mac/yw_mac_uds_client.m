@@ -154,6 +154,7 @@ static YWMacSettingsSnapshot *yw_parse_settings_snapshot(const uint8_t *buf, siz
   snap.voiceMicDevice = (cSnap.acVoiceMicDev[0] != '\0')
                             ? ([NSString stringWithUTF8String:cSnap.acVoiceMicDev] ?: @"")
                             : @"";
+  snap.asrModel = yw_cstr_to_nsstring(cSnap.acAsrModel);
   snap.voiceHotkey = yw_shell_to_mac_hk(&cSnap.stHotkey);
   snap.idleMin = cSnap.u16IdleMin;
   if (cSnap.acModelDir[0] != '\0')
@@ -1188,6 +1189,18 @@ static YWMacSettingsSnapshot *yw_parse_settings_snapshot(const uint8_t *buf, siz
                 respCap:sizeof(resp)
              outRespLen:NULL
               outStatus:&status
+              timeoutMs:YW_MAC_PANEL_TIMEOUT_MS];
+  return (rc == DM_PLUG_OK && status == 0);
+}
+
+- (BOOL)updateAsrModel:(NSString *)modelToken
+{
+  uint8_t req[128], resp[64];
+  size_t reqLen = yw_shell_p1_enc_tlv_str(req, sizeof(req), YW_T_ASR_MODEL,
+                                          (modelToken != nil) ? modelToken.UTF8String : "");
+  int32_t status = 0;
+  int rc = [self callOp:YW_OP_SETTINGS_UPDATE subOp:YW_SUBOP_SETTINGS_ASR_MODEL req:req reqLen:reqLen
+                respBuf:resp respCap:sizeof(resp) outRespLen:NULL outStatus:&status
               timeoutMs:YW_MAC_PANEL_TIMEOUT_MS];
   return (rc == DM_PLUG_OK && status == 0);
 }

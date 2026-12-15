@@ -89,6 +89,12 @@ int yw_shell_remote_asr_parse_json(dm_in const char *pcJson, dm_in size_t uLen,
 int yw_shell_remote_asr_format_json(dm_in const yw_shell_remote_asr_cfg_st *pstCfg,
                                     dm_out char *pcOut, dm_in size_t uCap);
 
+/* 返回 1 表示已配置合法 endpoint_url 并写出菜单标题；返回 0 表示未配置或 URL 非法。
+ * 输出格式："局域网服务（<model或host>）" 或 "云端服务（<model或host>）"（tag 超过 24 UTF-8 字符截断加 "…"）。 */
+int yw_shell_remote_asr_format_menu_label(dm_in const yw_shell_remote_asr_cfg_st *pstCfg,
+                                          dm_out int *pbIsLanOut, dm_out char *pcOut,
+                                          dm_in size_t uCap);
+
 #ifdef __cplusplus
 }
 #endif

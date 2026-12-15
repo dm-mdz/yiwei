@@ -72,6 +72,7 @@ yw_tray_panel_t *yw_tray_panel_create(dm_io GtkApplication *pstApp, dm_io yw_lin
 void yw_tray_panel_destroy(dm_io yw_tray_panel_t *pstPan);
 void yw_tray_panel_show_tab(dm_io yw_tray_panel_t *pstPan, dm_in uint8_t u8Tab,
                             dm_in uint8_t bToggleIfVisible);
+void yw_tray_panel_open_remote_asr(dm_io yw_tray_panel_t *pstPan);
 void yw_tray_panel_refresh(dm_io yw_tray_panel_t *pstPan,
                            dm_in const yw_linux_evdev_status_st *pstEvStatus,
                            dm_in uint8_t bAutostart);

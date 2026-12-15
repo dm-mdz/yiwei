@@ -1260,13 +1260,14 @@ void test_gnome_candidate_style_extension()
   const fs::path trayPath = extDir / "tray.js";
   const fs::path vbarPath = extDir / "voicebar.js";
   const fs::path orbPath = extDir / "orb.js";
+  const fs::path toolboxMenuPath = extDir / "toolboxMenu.js";
   const fs::path cssPath = extDir / "stylesheet.css";
 
-  t_check("gnome-ext: metadata/extension/ctl/tray/voicebar/orb/stylesheet exist",
+  t_check("gnome-ext: metadata/extension/ctl/tray/voicebar/orb/toolboxMenu/stylesheet exist",
           fs::is_regular_file(metaPath) && fs::is_regular_file(jsPath) &&
               fs::is_regular_file(ctlPath) && fs::is_regular_file(trayPath) &&
               fs::is_regular_file(vbarPath) && fs::is_regular_file(orbPath) &&
-              fs::is_regular_file(cssPath));
+              fs::is_regular_file(toolboxMenuPath) && fs::is_regular_file(cssPath));
 
   const std::string meta = read_text_file(metaPath);
   const std::string js = read_text_file(jsPath);
@@ -1367,13 +1368,14 @@ void test_gnome_candidate_style_extension()
       "\" --config-dir \"" + tmpCfg.string() + "\" --keep-gnome-input-source >/dev/null 2>&1";
 
   bool instOk = run_shell_ok(baseInstallCmd + " >/dev/null 2>&1");
-  t_check("gnome-ext: install.sh installs all 8 extension assets under --prefix",
+  t_check("gnome-ext: install.sh installs all 9 extension assets under --prefix",
           instOk && fs::is_regular_file(installedExtDir / "metadata.json") &&
               fs::is_regular_file(installedExtDir / "extension.js") &&
               fs::is_regular_file(installedExtDir / "ctl.js") &&
               fs::is_regular_file(installedExtDir / "tray.js") &&
               fs::is_regular_file(installedExtDir / "voicebar.js") &&
               fs::is_regular_file(installedExtDir / "orb.js") &&
+              fs::is_regular_file(installedExtDir / "toolboxMenu.js") &&
               fs::is_regular_file(installedExtDir / "stylesheet.css") &&
               fs::is_regular_file(installedExtDir / "yiwei-tray-symbolic.svg"));
 

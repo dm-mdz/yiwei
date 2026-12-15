@@ -39,6 +39,15 @@ NSString *yw_mac_remote_asr_derive_models_path(NSString *_Nullable urlPath);
 BOOL yw_mac_remote_asr_get_summary(NSString *_Nullable *_Nullable outSummary,
                                    NSString *_Nullable modelDir);
 
+/* 远端 ASR 菜单展示信息（委托 yw_shell_remote_asr_format_menu_label，绝不读取/打印 Keychain 密钥） */
+BOOL yw_mac_remote_asr_get_menu_info(BOOL *_Nullable outConfigured,
+                                     BOOL *_Nullable outEnabled,
+                                     BOOL *_Nullable outIsLan,
+                                     NSString *_Nullable *_Nullable outLabel);
+
+/* 一键翻转 asr_remote.json 中的 enabled（0600 原子写盘，无损保留 Keychain 与所有其他字段） */
+BOOL yw_mac_remote_asr_set_enabled(BOOL enabled, NSString *_Nullable *_Nullable outError);
+
 /* 单测隔离钩子（不触碰真实用户配置与系统钥匙串，传 nil/NO 恢复默认行为） */
 typedef void (^YWMacRemoteAsrProbeHandler)(NSString *url, NSString *_Nullable apiKey,
                                            void (^completion)(BOOL ok, NSString *message));

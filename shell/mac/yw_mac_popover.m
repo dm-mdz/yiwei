@@ -12,6 +12,7 @@
 #import "yw_mac_input_controller.h"
 #import "yw_mac_popover_content.h"
 #include "yw_shell_brand.h"
+#include "yw_shell_p1.h"
 #import <Carbon/Carbon.h>
 #include <dirent.h>
 #include <errno.h>
@@ -841,7 +842,12 @@ static BOOL yw_popover_is_allowed_single_mod(uint16_t kc)
 - (NSString *)remoteAsrSummaryText
 {
   NSString *summary = nil;
-  (void)yw_mac_remote_asr_get_summary(&summary, _snapshot.modelDir);
+  if (!yw_mac_remote_asr_get_summary(&summary, _snapshot.modelDir))
+  {
+    yw_shell_asr_model_pref_et pref = yw_shell_p1_parse_asr_model_pref(_snapshot.asrModel.UTF8String);
+    if (pref == YW_SHELL_ASR_PREF_SENSEVOICE) return @"本地离线 · SenseVoice v2";
+    if (pref == YW_SHELL_ASR_PREF_QWEN3) return @"本地离线 · Qwen3-ASR";
+  }
   return summary ?: @"本地离线 · Qwen3-ASR";
 }
 
@@ -885,6 +891,13 @@ static BOOL yw_popover_is_allowed_single_mod(uint16_t kc)
   {
     _onHotkeyStateChanged();
   }
+}
+
+- (void)applyAsrModelFromMenu:(NSString *)modelId
+{
+  _snapshot.asrModel = modelId ?: @"";
+  [_contentVC rebuildUI];
+  if (_onHotkeyStateChanged != nil) _onHotkeyStateChanged();
 }
 
 - (void)applyVoiceFloatBtnFromMenu:(BOOL)enabled

@@ -1529,6 +1529,142 @@ static void test_scene6_yw077_shell_common_contract(void)
   return;
 }
 
+/* ==========================================================================
+ * 场景 7：L1-B1-02 (YW-106) 快照 acAsrModel 解码 + 模型偏好解析 + 远端菜单标签格式化
+ * ========================================================================== */
+
+static void test_scene7_yw106_b1_shell_common_contract(void)
+{
+  /* 1. yw_shell_p1_decode_snapshot 解码 YW_T_ASR_MODEL */
+  {
+    uint8 au8Wire[256];
+    dm_tlv_wr_st stWr;
+    yw_shell_p1_snapshot_st stSnap;
+
+    memset(&stSnap, 0, sizeof(stSnap));
+    dm_tlv_wr_init(&stWr, au8Wire, sizeof(au8Wire));
+    (void)dm_tlv_put_u8(&stWr, YW_T_VOICE_LANG, 1u);
+    (void)dm_tlv_put_str(&stWr, YW_T_ASR_MODEL, "sensevoice");
+    t_check("L1-B1-02: decode_snapshot decodes YW_T_ASR_MODEL='sensevoice'",
+            (0 == yw_shell_p1_decode_snapshot(au8Wire, dm_tlv_wr_len(&stWr), &stSnap)) &&
+                (1u == stSnap.u8VoiceLang) && (0 == strcmp(stSnap.acAsrModel, "sensevoice")));
+
+    dm_tlv_wr_init(&stWr, au8Wire, sizeof(au8Wire));
+    (void)dm_tlv_put_str(&stWr, YW_T_ASR_MODEL, "");
+    t_check("L1-B1-02: decode_snapshot clears acAsrModel on empty TLV",
+            (0 == yw_shell_p1_decode_snapshot(au8Wire, dm_tlv_wr_len(&stWr), &stSnap)) &&
+                ('\0' == stSnap.acAsrModel[0]));
+  }
+
+  /* 2. yw_shell_p1_parse_asr_model_pref 全真值表 */
+  t_check("L1-B1-02: parse_asr_model_pref auto/empty/NULL/unknown",
+          (YW_SHELL_ASR_PREF_AUTO == yw_shell_p1_parse_asr_model_pref(NULL)) &&
+              (YW_SHELL_ASR_PREF_AUTO == yw_shell_p1_parse_asr_model_pref("")) &&
+              (YW_SHELL_ASR_PREF_AUTO == yw_shell_p1_parse_asr_model_pref("auto")) &&
+              (YW_SHELL_ASR_PREF_AUTO == yw_shell_p1_parse_asr_model_pref("AUTO")) &&
+              (YW_SHELL_ASR_PREF_AUTO == yw_shell_p1_parse_asr_model_pref("unknown-model")));
+  t_check(
+      "L1-B1-02: parse_asr_model_pref qwen3 aliases",
+      (YW_SHELL_ASR_PREF_QWEN3 == yw_shell_p1_parse_asr_model_pref("qwen3")) &&
+          (YW_SHELL_ASR_PREF_QWEN3 == yw_shell_p1_parse_asr_model_pref("QWEN3-ASR")) &&
+          (YW_SHELL_ASR_PREF_QWEN3 == yw_shell_p1_parse_asr_model_pref("qwen3-asr-0.6b-int8")) &&
+          (YW_SHELL_ASR_PREF_QWEN3 ==
+           yw_shell_p1_parse_asr_model_pref("qwen3-asr-0.6b-int8-yiwei")));
+  t_check(
+      "L1-B1-02: parse_asr_model_pref sensevoice aliases",
+      (YW_SHELL_ASR_PREF_SENSEVOICE == yw_shell_p1_parse_asr_model_pref("sensevoice")) &&
+          (YW_SHELL_ASR_PREF_SENSEVOICE == yw_shell_p1_parse_asr_model_pref("SenseVoice-Small")) &&
+          (YW_SHELL_ASR_PREF_SENSEVOICE ==
+           yw_shell_p1_parse_asr_model_pref("sensevoice-small-yiwei")));
+
+  /* 3. yw_shell_remote_asr_format_menu_label LAN/公网/空model/UTF-8截断/零密钥泄露 */
+  {
+    yw_shell_remote_asr_cfg_st stCfg;
+    char acOut[128];
+    char acGuard[16];
+    int bIsLan = -1;
+
+    yw_shell_remote_asr_cfg_defaults(&stCfg);
+    t_check("L1-B1-02: format_menu_label rejects NULL/empty/zero-cap",
+            (0 == yw_shell_remote_asr_format_menu_label(NULL, &bIsLan, acOut, sizeof(acOut))) &&
+                (0 == bIsLan) &&
+                (0 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acOut, sizeof(acOut))) &&
+                ('\0' == acOut[0]) &&
+                (0 == yw_shell_remote_asr_format_menu_label(&stCfg, NULL, acOut, 0u)));
+
+    (void)snprintf(stCfg.acEndpointUrl, sizeof(stCfg.acEndpointUrl), "%s",
+                   "http://api.example.com/v1/audio/transcriptions");
+    t_check("L1-B1-02: format_menu_label rejects public http URL",
+            (0 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acOut, sizeof(acOut))) &&
+                (0 == bIsLan) && ('\0' == acOut[0]));
+
+    (void)snprintf(stCfg.acEndpointUrl, sizeof(stCfg.acEndpointUrl), "%s",
+                   "http://127.0.0.1:8765/v1/audio/transcriptions");
+    (void)snprintf(stCfg.acModel, sizeof(stCfg.acModel), "%s", "Qwen3-ASR");
+    (void)snprintf(stCfg.acApiKeyEnc, sizeof(stCfg.acApiKeyEnc), "%s",
+                   "dpapi:SECRET_KEY_NEVER_PRINT");
+    t_check("L1-B1-02: format_menu_label LAN 127.0.0.1 with model + no key leak",
+            (1 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acOut, sizeof(acOut))) &&
+                (1 == bIsLan) && (0 == strcmp(acOut, "局域网服务（Qwen3-ASR）")) &&
+                (NULL == strstr(acOut, "SECRET")) && (NULL == strstr(acOut, "dpapi:")));
+
+    (void)snprintf(stCfg.acEndpointUrl, sizeof(stCfg.acEndpointUrl), "%s",
+                   "http://192.168.1.50:8765/v1/audio/transcriptions");
+    (void)snprintf(stCfg.acModel, sizeof(stCfg.acModel), "%s", "   ");
+    t_check("L1-B1-02: format_menu_label LAN 192.168.x.x empty/blank model falls back to host",
+            (1 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acOut, sizeof(acOut))) &&
+                (1 == bIsLan) && (0 == strcmp(acOut, "局域网服务（192.168.1.50）")));
+
+    (void)snprintf(stCfg.acEndpointUrl, sizeof(stCfg.acEndpointUrl), "%s",
+                   "http://mac-studio.local:8080/v1");
+    stCfg.acModel[0] = '\0';
+    t_check("L1-B1-02: format_menu_label LAN .local falls back to host",
+            (1 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acOut, sizeof(acOut))) &&
+                (1 == bIsLan) && (0 == strcmp(acOut, "局域网服务（mac-studio.local）")));
+
+    (void)snprintf(stCfg.acEndpointUrl, sizeof(stCfg.acEndpointUrl), "%s",
+                   "https://API.Example.COM/v1/audio/transcriptions");
+    stCfg.acModel[0] = '\0';
+    t_check("L1-B1-02: format_menu_label public HTTPS empty model falls back to lowercase host",
+            (1 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acOut, sizeof(acOut))) &&
+                (0 == bIsLan) && (0 == strcmp(acOut, "云端服务（api.example.com）")));
+
+    (void)snprintf(stCfg.acModel, sizeof(stCfg.acModel), "%s", "whisper-large-v3-turbo");
+    t_check("L1-B1-02: format_menu_label public HTTPS with model (<=24 chars)",
+            (1 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acOut, sizeof(acOut))) &&
+                (0 == bIsLan) && (0 == strcmp(acOut, "云端服务（whisper-large-v3-turbo）")));
+
+    /* 精确 24 UTF-8 字符不截断 */
+    (void)snprintf(stCfg.acModel, sizeof(stCfg.acModel), "%s", "123456789012345678901234");
+    t_check("L1-B1-02: format_menu_label exact 24 chars not truncated",
+            (1 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acOut, sizeof(acOut))) &&
+                (0 == strcmp(acOut, "云端服务（123456789012345678901234）")));
+
+    /* 超 24 ASCII 字符截断加 "…" */
+    (void)snprintf(stCfg.acModel, sizeof(stCfg.acModel), "%s", "abcdefghijklmnopqrstuvwxyz0123");
+    t_check("L1-B1-02: format_menu_label >24 ASCII chars truncated with ellipsis",
+            (1 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acOut, sizeof(acOut))) &&
+                (0 == strcmp(acOut, "云端服务（abcdefghijklmnopqrstuvwx…）")));
+
+    /* 超 24 中文 UTF-8 字符安全截断加 "…" */
+    (void)snprintf(stCfg.acEndpointUrl, sizeof(stCfg.acEndpointUrl), "%s",
+                   "http://localhost:8765/v1");
+    (void)snprintf(stCfg.acModel, sizeof(stCfg.acModel), "%s",
+                   "一二三四五六七八九十一二三四五六七八九十一二三四五六");
+    t_check("L1-B1-02: format_menu_label >24 UTF-8 CJK chars truncated safely",
+            (1 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acOut, sizeof(acOut))) &&
+                (1 == bIsLan) &&
+                (0 == strcmp(acOut, "局域网服务（一二三四五六七八九十一二三四五六七八九十一二三四…）")));
+
+    /* 小缓冲 UTF-8 安全截断无溢出（"局域网服务" 每个字 3B，uCap=11 -> 留 9B "局域网"） */
+    memset(acGuard, 0x5A, sizeof(acGuard));
+    t_check("L1-B1-02: format_menu_label small cap avoids splitting UTF-8 char",
+            (1 == yw_shell_remote_asr_format_menu_label(&stCfg, &bIsLan, acGuard, 11u)) &&
+                (0 == strcmp(acGuard, "局域网")) && (0x5A == acGuard[11]));
+  }
+  return;
+}
+
 int main(int argc, char **argv)
 {
   const char *pcDaemonBin = (argc >= 2) ? argv[1] : NULL;
@@ -1561,6 +1697,7 @@ int main(int argc, char **argv)
   test_scene4_shared_deadline_and_cancel();
   test_scene5_fail_open_backoff_recovery();
   test_scene6_yw077_shell_common_contract();
+  test_scene7_yw106_b1_shell_common_contract();
 
   printf("[test_shell_ipc] pass=%d fail=%d\n", g_iPass, g_iFail);
   return (0 == g_iFail) ? 0 : 1;

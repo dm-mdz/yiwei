@@ -365,6 +365,59 @@ static void yw__orb_draw_mic(dm_io uint8 *pu8Buf, dm_in int iW, dm_in int iH, dm
   return;
 }
 
+static void yw__orb_stroke_rrect_rot(dm_io uint8 *pu8Buf, dm_in int iW, dm_in int iH,
+                                     dm_in float fCx, dm_in float fCy, dm_in float fW,
+                                     dm_in float fH, dm_in float fRad, dm_in float fAngleRad,
+                                     dm_in float fThick, dm_in yw_gfx_rgb_st stCol)
+{
+  float afX[16];
+  float afY[16];
+  float fHw = fW * 0.5f;
+  float fHh = fH * 0.5f;
+  float fR = fRad;
+  float fCos = cosf(fAngleRad);
+  float fSin = sinf(fAngleRad);
+  float afCornerX[4];
+  float afCornerY[4];
+  int iC = 0;
+  int iK = 0;
+  int iN = 0;
+
+  if (fR > fHw) fR = fHw;
+  if (fR > fHh) fR = fHh;
+  if (fR < 0.0f) fR = 0.0f;
+
+  afCornerX[0] = fHw - fR;
+  afCornerY[0] = fHh - fR;
+  afCornerX[1] = -fHw + fR;
+  afCornerY[1] = fHh - fR;
+  afCornerX[2] = -fHw + fR;
+  afCornerY[2] = -fHh + fR;
+  afCornerX[3] = fHw - fR;
+  afCornerY[3] = -fHh + fR;
+
+  for (iC = 0; iC < 4; iC++)
+  {
+    double dBase = (YW_SHELL_ORB_PI * 0.5) * (double)iC;
+    for (iK = 0; iK < 4; iK++)
+    {
+      double dAng = dBase + ((YW_SHELL_ORB_PI * 0.5) * (double)iK / 3.0);
+      float fLx = afCornerX[iC] + (float)cos(dAng) * fR;
+      float fLy = afCornerY[iC] + (float)sin(dAng) * fR;
+      afX[iN] = (fLx * fCos) - (fLy * fSin) + fCx;
+      afY[iN] = (fLx * fSin) + (fLy * fCos) + fCy;
+      iN++;
+    }
+  }
+  for (iK = 0; iK < 16; iK++)
+  {
+    int iNext = (iK + 1) & 15;
+    yw_gfx_stroke_seg(pu8Buf, iW, iH, afX[iK], afY[iK], afX[iNext], afY[iNext], fThick, stCol,
+                      1.0f);
+  }
+  return;
+}
+
 static void yw__orb_draw_skill_icon(dm_io uint8 *pu8Buf, dm_in int iW, dm_in int iH, dm_in int iIdx,
                                     dm_in float fCx, dm_in float fCy, dm_in float fScale,
                                     dm_in yw_gfx_rgb_st stCol)
@@ -405,18 +458,18 @@ static void yw__orb_draw_skill_icon(dm_io uint8 *pu8Buf, dm_in int iW, dm_in int
     yw_gfx_stroke_seg(pu8Buf, iW, iH, fOx + 20.0f * fS, fOy + 12.5f * fS, fOx + 20.0f * fS,
                       fOy + 20.0f * fS, fW, stCol, 1.0f);
   }
-  else if (2 == iIdx) /* Mic switch 🎙⇄ */
+  else if (2 == iIdx) /* grid2x2 快捷小工具与语音设置（16x16 视图框，右上格 +14°） */
   {
-    yw__orb_draw_mic(pu8Buf, iW, iH, fOx + 7.5f * fS, fOy + 11.5f * fS, fBox * 0.65f, fW * 0.9f,
-                     stCol);
-    yw_gfx_stroke_seg(pu8Buf, iW, iH, fOx + 14.0f * fS, fOy + 7.0f * fS, fOx + 21.0f * fS,
-                      fOy + 7.0f * fS, fW * 0.9f, stCol, 1.0f);
-    yw_gfx_stroke_seg(pu8Buf, iW, iH, fOx + 16.5f * fS, fOy + 4.5f * fS, fOx + 14.0f * fS,
-                      fOy + 7.0f * fS, fW * 0.9f, stCol, 1.0f);
-    yw_gfx_stroke_seg(pu8Buf, iW, iH, fOx + 14.0f * fS, fOy + 16.0f * fS, fOx + 21.0f * fS,
-                      fOy + 16.0f * fS, fW * 0.9f, stCol, 1.0f);
-    yw_gfx_stroke_seg(pu8Buf, iW, iH, fOx + 18.5f * fS, fOy + 18.5f * fS, fOx + 21.0f * fS,
-                      fOy + 16.0f * fS, fW * 0.9f, stCol, 1.0f);
+    float fS16 = fBox / 16.0f;
+    float fSt16 = 1.45f * fScale;
+    yw__orb_stroke_rrect_rot(pu8Buf, iW, iH, fOx + 4.5f * fS16, fOy + 4.5f * fS16, 4.6f * fS16,
+                             4.6f * fS16, 1.2f * fS16, 0.0f, fSt16, stCol);
+    yw__orb_stroke_rrect_rot(pu8Buf, iW, iH, fOx + 4.5f * fS16, fOy + 11.5f * fS16, 4.6f * fS16,
+                             4.6f * fS16, 1.2f * fS16, 0.0f, fSt16, stCol);
+    yw__orb_stroke_rrect_rot(pu8Buf, iW, iH, fOx + 11.5f * fS16, fOy + 11.5f * fS16, 4.6f * fS16,
+                             4.6f * fS16, 1.2f * fS16, 0.0f, fSt16, stCol);
+    yw__orb_stroke_rrect_rot(pu8Buf, iW, iH, fOx + 11.8f * fS16, fOy + 4.2f * fS16, 4.4f * fS16,
+                             4.4f * fS16, 1.1f * fS16, 0.2443461f, fSt16, stCol);
   }
   else /* Enter ↵ */
   {
@@ -498,7 +551,7 @@ static const wchar_t *yw__orb_tooltip_text(dm_in const yw_win_float_orb_t *pstOr
   case 1:
     return L"\x64A4\x9500 (Ctrl+Z)";
   case 2:
-    return L"\x5207\x6362\x9EA6\x514B\x98CE\x8F93\x5165\x6E90";
+    return L"\x5FEB\x6377\x5C0F\x5DE5\x5177\x4E0E\x8BED\x97F3\x8BBE\x7F6E";
   case 3:
     return L"\x56DE\x8F66\x53D1\x9001 / \x6362\x884C";
   case YW__ORB_HIT_MAIN:
@@ -762,13 +815,13 @@ static int yw__orb_hit_test(dm_in const yw_win_float_orb_t *pstOrb, dm_in int iX
 
 static void yw__orb_apply_mic_cmd(dm_io yw_win_float_orb_t *pstOrb,
                                   dm_in const yw_shell_p1_audio_dev_list_st *pstList,
-                                  dm_in UINT uCmd)
+                                  dm_in UINT uCmd, dm_in UINT uIdBase, dm_in UINT uIdOffline)
 {
   if (NULL == pstOrb->stOps.pfSelectMic)
   {
     return;
   }
-  if (YW__ORB_IDM_MIC_OFFLINE == uCmd)
+  if (uIdOffline == uCmd)
   {
     if ('\0' != pstOrb->acMicDev[0])
     {
@@ -776,41 +829,66 @@ static void yw__orb_apply_mic_cmd(dm_io yw_win_float_orb_t *pstOrb,
     }
     return;
   }
-  if (YW__ORB_IDM_MIC_BASE == uCmd)
+  if (uIdBase == uCmd)
   {
     pstOrb->acMicDev[0] = '\0';
     pstOrb->stOps.pfSelectMic(pstOrb->stOps.pvUser, "");
     return;
   }
-  if ((uCmd > YW__ORB_IDM_MIC_BASE) && ((uCmd - YW__ORB_IDM_MIC_BASE - 1u) < pstList->u32Count))
+  if ((uCmd > uIdBase) && ((uCmd - uIdBase - 1u) < pstList->u32Count))
   {
-    const char *pcSel = pstList->astDevs[uCmd - YW__ORB_IDM_MIC_BASE - 1u].acName;
+    const char *pcSel = pstList->astDevs[uCmd - uIdBase - 1u].acName;
     (void)snprintf(pstOrb->acMicDev, sizeof(pstOrb->acMicDev), "%s", pcSel);
     pstOrb->stOps.pfSelectMic(pstOrb->stOps.pvUser, pcSel);
   }
   return;
 }
 
-static UINT yw__orb_track_menu(dm_io yw_win_float_orb_t *pstOrb, dm_in HMENU hMenu, dm_in POINT pt)
+static UINT yw__orb_track_menu_flags(dm_io yw_win_float_orb_t *pstOrb, dm_in HMENU hMenu,
+                                     dm_in POINT pt, dm_in UINT uAlignFlags)
 {
   HWND hwndOwner = (NULL != pstOrb->hwndMenu) ? pstOrb->hwndMenu : pstOrb->hwnd;
-  return yw_win_menu_track(hwndOwner, hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt, 1);
+  return yw_win_menu_track(hwndOwner, hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | uAlignFlags, pt, 1);
 }
 
-static void yw__orb_show_mic_menu(dm_io yw_win_float_orb_t *pstOrb, dm_in const POINT *pptAnchor)
+static UINT yw__orb_track_menu(dm_io yw_win_float_orb_t *pstOrb, dm_in HMENU hMenu, dm_in POINT pt)
 {
-  yw_shell_p1_audio_dev_list_st stList;
+  return yw__orb_track_menu_flags(pstOrb, hMenu, pt, 0u);
+}
+
+static void yw__orb_show_toolbox_menu(dm_io yw_win_float_orb_t *pstOrb, dm_in const POINT *pptAnchor)
+{
+  yw_win_toolbox_menu_state_st stTb;
   HMENU hMenu = NULL;
   POINT pt;
+  UINT uAlign = TPM_BOTTOMALIGN | TPM_CENTERALIGN;
   UINT uCmd = 0u;
+  float fScale = yw__orb_dpi_f(pstOrb);
+  int iSz = (pstOrb->iCanvasPx > 0) ? pstOrb->iCanvasPx
+                                    : (int)lroundf((float)YW_SHELL_ORB_EXPANDED_CANVAS * fScale);
+  float fSx = 0.0f;
+  float fSy = 0.0f;
+  MONITORINFO stMi;
+  HMONITOR hMon = NULL;
+  int bLegacyMic = (NULL == pstOrb->stOps.pfQueryToolbox) ? 1 : 0;
 
-  memset(&stList, 0, sizeof(stList));
-  if (NULL != pstOrb->stOps.pfQueryMics)
+  memset(&stTb, 0, sizeof(stTb));
+  if (0 != bLegacyMic)
   {
-    pstOrb->stOps.pfQueryMics(pstOrb->stOps.pvUser, &stList);
+    if (NULL != pstOrb->stOps.pfQueryMics)
+    {
+      pstOrb->stOps.pfQueryMics(pstOrb->stOps.pvUser, &stTb.stMics);
+    }
+    hMenu = yw_win_menu_build_mics(pstOrb->acMicDev, &stTb.stMics, YW__ORB_IDM_MIC_BASE,
+                                   YW__ORB_IDM_MIC_OFFLINE, 0);
   }
-  hMenu = yw_win_menu_build_mics(pstOrb->acMicDev, &stList, YW__ORB_IDM_MIC_BASE,
-                                 YW__ORB_IDM_MIC_OFFLINE, 0);
+  else
+  {
+    stTb.u8VoiceLang = pstOrb->u8VoiceLang;
+    (void)snprintf(stTb.acMicDev, sizeof(stTb.acMicDev), "%s", pstOrb->acMicDev);
+    pstOrb->stOps.pfQueryToolbox(pstOrb->stOps.pvUser, &stTb);
+    hMenu = yw_win_menu_build_toolbox(&stTb);
+  }
   if (NULL == hMenu)
   {
     return;
@@ -819,16 +897,85 @@ static void yw__orb_show_mic_menu(dm_io yw_win_float_orb_t *pstOrb, dm_in const 
   yw__orb_hide_tip(pstOrb);
   yw_shell_orb_fsm_set_menu(&pstOrb->stFsm, 1);
   yw__orb_sync_timer(pstOrb);
-  if (NULL != pptAnchor) pt = *pptAnchor;
-  else (void)GetCursorPos(&pt);
-  uCmd = yw__orb_track_menu(pstOrb, hMenu, pt);
+  yw__orb_skill_center(pstOrb, fScale, iSz, 2, &fSx, &fSy);
+  pt.x = (NULL != pptAnchor) ? pptAnchor->x : (pstOrb->ptCenter.x - iSz / 2 + (int)lroundf(fSx));
+  pt.y = pstOrb->ptCenter.y - iSz / 2 + (int)lroundf(fSy) - (int)lroundf(24.0f * fScale);
+  memset(&stMi, 0, sizeof(stMi));
+  stMi.cbSize = (DWORD)sizeof(stMi);
+  hMon = MonitorFromPoint(pstOrb->ptCenter, MONITOR_DEFAULTTONEAREST);
+  if ((NULL != hMon) && GetMonitorInfoW(hMon, &stMi) &&
+      ((pt.y - stMi.rcWork.top) < (LONG)lroundf(220.0f * fScale)))
+  {
+    pt.y = pstOrb->ptCenter.y + (LONG)lroundf(33.0f * fScale);
+    uAlign = TPM_TOPALIGN | TPM_CENTERALIGN;
+  }
+  uCmd = yw__orb_track_menu_flags(pstOrb, hMenu, pt, uAlign);
   (void)DestroyMenu(hMenu);
   yw_shell_orb_fsm_set_menu(&pstOrb->stFsm, 0);
   yw__orb_sync_timer(pstOrb);
 
-  if (uCmd >= YW__ORB_IDM_MIC_BASE)
+  if (0 != bLegacyMic)
   {
-    yw__orb_apply_mic_cmd(pstOrb, &stList, uCmd);
+    if (uCmd >= YW__ORB_IDM_MIC_BASE)
+    {
+      yw__orb_apply_mic_cmd(pstOrb, &stTb.stMics, uCmd, YW__ORB_IDM_MIC_BASE,
+                            YW__ORB_IDM_MIC_OFFLINE);
+    }
+    return;
+  }
+
+  if (YW_WIN_IDM_TB_CAPTURE == uCmd)
+  {
+    if (0 != pstOrb->stFsm.bRingOpen)
+    {
+      pstOrb->iHover = YW__ORB_HIT_NONE;
+      (void)yw_shell_orb_fsm_collapse(&pstOrb->stFsm);
+      yw__orb_sync_timer(pstOrb);
+      yw__orb_render(pstOrb);
+    }
+    if (NULL != pstOrb->stOps.pfTriggerCapture) pstOrb->stOps.pfTriggerCapture(pstOrb->stOps.pvUser);
+  }
+  else if (YW_WIN_IDM_TB_MODEL_AUTO == uCmd)
+  {
+    if (NULL != pstOrb->stOps.pfSelectLocalAsrModel)
+      pstOrb->stOps.pfSelectLocalAsrModel(pstOrb->stOps.pvUser, "");
+  }
+  else if (YW_WIN_IDM_TB_MODEL_QWEN3 == uCmd)
+  {
+    if (NULL != pstOrb->stOps.pfSelectLocalAsrModel)
+      pstOrb->stOps.pfSelectLocalAsrModel(pstOrb->stOps.pvUser, "qwen3");
+  }
+  else if (YW_WIN_IDM_TB_MODEL_SENSEVOICE == uCmd)
+  {
+    if (NULL != pstOrb->stOps.pfSelectLocalAsrModel)
+      pstOrb->stOps.pfSelectLocalAsrModel(pstOrb->stOps.pvUser, "sensevoice");
+  }
+  else if (YW_WIN_IDM_TB_MODEL_REMOTE == uCmd)
+  {
+    if (NULL != pstOrb->stOps.pfSelectRemoteAsr)
+      pstOrb->stOps.pfSelectRemoteAsr(pstOrb->stOps.pvUser);
+  }
+  else if (YW_WIN_IDM_TB_MODEL_REMOTE_CFG == uCmd)
+  {
+    if (NULL != pstOrb->stOps.pfOpenRemoteAsrConfig)
+      pstOrb->stOps.pfOpenRemoteAsrConfig(pstOrb->stOps.pvUser);
+  }
+  else if (YW_WIN_IDM_TB_MODEL_MANAGE == uCmd)
+  {
+    if (NULL != pstOrb->stOps.pfOpenSettings) pstOrb->stOps.pfOpenSettings(pstOrb->stOps.pvUser);
+  }
+  else if ((YW_WIN_IDM_TB_LANG_AUTO == uCmd) || (YW_WIN_IDM_TB_LANG_ZH == uCmd) ||
+           (YW_WIN_IDM_TB_LANG_EN == uCmd))
+  {
+    uint8 u8Lang = (uint8)(uCmd - YW_WIN_IDM_TB_LANG_AUTO);
+    pstOrb->u8VoiceLang = u8Lang;
+    if (NULL != pstOrb->stOps.pfSelectVoiceLang)
+      pstOrb->stOps.pfSelectVoiceLang(pstOrb->stOps.pvUser, u8Lang);
+  }
+  else if ((uCmd >= YW_WIN_IDM_TB_MIC_BASE) && (uCmd <= YW_WIN_IDM_TB_MIC_OFFLINE))
+  {
+    yw__orb_apply_mic_cmd(pstOrb, &stTb.stMics, uCmd, YW_WIN_IDM_TB_MIC_BASE,
+                          YW_WIN_IDM_TB_MIC_OFFLINE);
   }
   return;
 }
@@ -907,7 +1054,7 @@ static void yw__orb_show_context_menu(dm_io yw_win_float_orb_t *pstOrb)
   }
   else if (uCmd >= YW__ORB_IDM_MIC_BASE)
   {
-    yw__orb_apply_mic_cmd(pstOrb, &stList, uCmd);
+    yw__orb_apply_mic_cmd(pstOrb, &stList, uCmd, YW__ORB_IDM_MIC_BASE, YW__ORB_IDM_MIC_OFFLINE);
   }
   return;
 }
@@ -1134,7 +1281,7 @@ static void yw__orb_handle_up(dm_io yw_win_float_orb_t *pstOrb, dm_in HWND hwnd,
       {
         POINT ptMenu = {iX, iY};
         if (0 != bIsTouch) (void)ClientToScreen(hwnd, &ptMenu);
-        yw__orb_show_mic_menu(pstOrb, (0 != bIsTouch) ? &ptMenu : NULL);
+        yw__orb_show_toolbox_menu(pstOrb, (0 != bIsTouch) ? &ptMenu : NULL);
       }
       else if (3 == iPressed)
       {

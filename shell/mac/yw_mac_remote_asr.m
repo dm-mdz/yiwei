@@ -600,6 +600,130 @@ BOOL yw_mac_remote_asr_get_summary(NSString *_Nullable *_Nullable outSummary,
   return cfg.enabled;
 }
 
+BOOL yw_mac_remote_asr_get_menu_info(BOOL *_Nullable outConfigured,
+                                     BOOL *_Nullable outEnabled,
+                                     BOOL *_Nullable outIsLan,
+                                     NSString *_Nullable *_Nullable outLabel)
+{
+  YWMacRemoteAsrConfig *cfg = yw_mac_rasr_load_config();
+  yw_shell_remote_asr_cfg_st stCfg;
+  yw_shell_remote_asr_cfg_defaults(&stCfg);
+  stCfg.bEnabled = cfg.enabled ? 1 : 0;
+  yw_mac_rasr_copy_cstr(cfg.endpointUrl, stCfg.acEndpointUrl, sizeof(stCfg.acEndpointUrl));
+  yw_mac_rasr_copy_cstr(cfg.model, stCfg.acModel, sizeof(stCfg.acModel));
+  yw_mac_rasr_copy_cstr(cfg.partialModel, stCfg.acPartialModel, sizeof(stCfg.acPartialModel));
+  stCfg.i32TimeoutMs = (int32)cfg.timeoutMs;
+  stCfg.bFallbackLocal = cfg.fallbackLocal ? 1 : 0;
+
+  int isLan = 0;
+  char labelBuf[160];
+  labelBuf[0] = '\0';
+  int configured = yw_shell_remote_asr_format_menu_label(&stCfg, &isLan, labelBuf, sizeof(labelBuf));
+  yw_mac_rasr_secure_zero(&stCfg, sizeof(stCfg));
+
+  BOOL isConf = (configured != 0);
+  if (outConfigured != NULL)
+  {
+    *outConfigured = isConf;
+  }
+  if (outEnabled != NULL)
+  {
+    *outEnabled = (isConf && cfg.enabled);
+  }
+  if (outIsLan != NULL)
+  {
+    *outIsLan = (isConf && isLan != 0);
+  }
+  if (outLabel != NULL)
+  {
+    *outLabel = isConf ? ([NSString stringWithUTF8String:labelBuf] ?: @"") : @"";
+  }
+  return isConf;
+}
+
+BOOL yw_mac_remote_asr_set_enabled(BOOL enabled, NSString *_Nullable *_Nullable outError)
+{
+  if (outError != NULL)
+  {
+    *outError = nil;
+  }
+  NSString *path = yw_mac_remote_asr_default_config_path();
+  NSData *data = [NSData dataWithContentsOfFile:path];
+  if (data == nil || data.length == 0u || data.length > YW_SHELL_REMOTE_ASR_JSON_MAX)
+  {
+    if (!enabled)
+    {
+      return YES;
+    }
+    if (outError != NULL)
+    {
+      *outError = @"尚未配置远端语音服务地址。";
+    }
+    return NO;
+  }
+
+  yw_shell_remote_asr_cfg_st stCfg;
+  if (0 == yw_shell_remote_asr_parse_json((const char *)data.bytes, (size_t)data.length, &stCfg))
+  {
+    yw_mac_rasr_secure_zero(&stCfg, sizeof(stCfg));
+    if (outError != NULL)
+    {
+      *outError = @"读取远端语音配置失败。";
+    }
+    return NO;
+  }
+
+  if (!enabled && stCfg.bEnabled == 0)
+  {
+    yw_mac_rasr_secure_zero(&stCfg, sizeof(stCfg));
+    return YES;
+  }
+  if (enabled)
+  {
+    char errBuf[256];
+    errBuf[0] = '\0';
+    if (stCfg.acEndpointUrl[0] == '\0' ||
+        0 == yw_shell_remote_asr_validate_url(stCfg.acEndpointUrl, errBuf, sizeof(errBuf)))
+    {
+      yw_mac_rasr_secure_zero(&stCfg, sizeof(stCfg));
+      if (outError != NULL)
+      {
+        *outError = (errBuf[0] != '\0') ? ([NSString stringWithUTF8String:errBuf] ?: @"接口地址无效。")
+                                        : @"请先配置合法的远端语音服务地址。";
+      }
+      return NO;
+    }
+    if (stCfg.bEnabled != 0)
+    {
+      yw_mac_rasr_secure_zero(&stCfg, sizeof(stCfg));
+      return YES;
+    }
+  }
+
+  stCfg.bEnabled = enabled ? 1 : 0;
+  char jsonBuf[8192];
+  if (0 == yw_shell_remote_asr_format_json(&stCfg, jsonBuf, sizeof(jsonBuf)))
+  {
+    yw_mac_rasr_secure_zero(&stCfg, sizeof(stCfg));
+    yw_mac_rasr_secure_zero(jsonBuf, sizeof(jsonBuf));
+    if (outError != NULL)
+    {
+      *outError = @"序列化远端语音配置失败。";
+    }
+    return NO;
+  }
+  yw_mac_rasr_secure_zero(&stCfg, sizeof(stCfg));
+
+  NSData *outData = [NSData dataWithBytes:jsonBuf length:strlen(jsonBuf)];
+  yw_mac_rasr_secure_zero(jsonBuf, sizeof(jsonBuf));
+  BOOL ok = yw_mac_rasr_write_atomic_0600(path, outData);
+  if (!ok && outError != NULL)
+  {
+    *outError = @"写入配置文件失败，请检查本地目录权限。";
+  }
+  return ok;
+}
+
 /* ==================== NSURLSession 连通性与延迟测速（禁重定向 + 局域网直连） ==================== */
 
 @interface YWMacRemoteAsrProbeDelegate : NSObject <NSURLSessionTaskDelegate>

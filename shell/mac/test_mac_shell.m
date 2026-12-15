@@ -25,7 +25,9 @@
 #import "yw_mac_updater.h"
 #import "yw_mac_voice_draft.h"
 #import "yw_mac_voice_inject.h"
+#import "yw_mac_voice_menu.h"
 
+#include <dm/errno.h>
 #include <dm/frame.h>
 #include <dm/tlv.h>
 
@@ -8498,6 +8500,360 @@ static void test_yw104_mac_synthetic_key_closed_sequence_and_guards(void)
   [isoPb releaseGlobally];
 }
 
+static void t_yw106_pump_main_until(BOOL (^cond)(void), int maxMs)
+{
+  int elapsed = 0;
+  while (elapsed < maxMs && !cond())
+  {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    elapsed += 10;
+  }
+}
+
+static void test_yw106_orb_toolbox_menu_and_capture_bridge(void)
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *tmpDir = [NSTemporaryDirectory()
+      stringByAppendingPathComponent:[NSString stringWithFormat:@"yw106_mac_test_%d_%u",
+                                                                (int)getpid(), arc4random()]];
+  [fm createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+  NSString *modelDir = [tmpDir stringByAppendingPathComponent:@"models"];
+  [fm createDirectoryAtPath:modelDir withIntermediateDirectories:YES attributes:nil error:nil];
+  NSString *remoteCfgPath = [tmpDir stringByAppendingPathComponent:@"asr_remote.json"];
+  NSString *toolsCfgPath = [tmpDir stringByAppendingPathComponent:@"tools_config.json"];
+
+  yw_mac_remote_asr_set_config_path_for_testing(remoteCfgPath);
+  yw_mac_remote_asr_set_keychain_memory_mode_for_testing(YES);
+  yw_mac_remote_asr_clear_memory_keychain_for_testing();
+  yw_mac_set_tools_config_path_for_testing(toolsCfgPath);
+
+  /* 1. 枚举别名兼容与四宫格线性图标渲染无崩溃 */
+  YWMacFloatOrbView *orbView = [[YWMacFloatOrbView alloc] initWithFrame:NSMakeRect(0, 0, 164, 164)];
+  orbView.ringOpen = YES;
+  orbView.voiceLang = YWMacVoiceLangZH;
+  orbView.voiceMicDevice = @"";
+  orbView.asrModel = @"";
+  orbView.modelDir = modelDir;
+  NSBitmapImageRep *rep = [orbView bitmapImageRepForCachingDisplayInRect:orbView.bounds];
+  [orbView cacheDisplayInRect:orbView.bounds toBitmapImageRep:rep];
+  t_check("YW-106-1: YWMacFloatSkillToolbox aliases YWMacFloatSkillMic=2 and grid2x2 renders",
+          (YWMacFloatSkillToolbox == YWMacFloatSkillMic) && (YWMacFloatSkillMic == 2) &&
+              rep != nil && rep.pixelsWide > 0 && rep.pixelsHigh > 0);
+
+  /* 2. 写入 tools_config.json，验证分组菜单结构、快捷键右对齐映射、未下载灰显、未配远端态与回调 */
+  [@"{\"cap_hotkey\":\"shift+ctrl+a\"}" writeToFile:toolsCfgPath
+                                          atomically:YES
+                                            encoding:NSUTF8StringEncoding
+                                               error:nil];
+
+  __block BOOL collapsedOnCap = NO;
+  __block BOOL capTriggered = NO;
+  __block BOOL openRemoteCfgTriggered = NO;
+  __block BOOL openSettingsTriggered = NO;
+  __block NSString *selectedLocalModel = nil;
+  __block YWMacVoiceLang selectedLang = YWMacVoiceLangAuto;
+
+  orbView.onToggleRing = ^(BOOL open) {
+    if (!open) collapsedOnCap = YES;
+  };
+  orbView.onTriggerCapture = ^{
+    capTriggered = YES;
+  };
+  orbView.onFetchAudioDevices = ^NSArray<YWMacAudioDevice *> * {
+    YWMacAudioDevice *d = [[YWMacAudioDevice alloc] init];
+    d.name = @"MacBook Pro 麦克风";
+    d.isDefault = YES;
+    return @[ d ];
+  };
+  orbView.onSelectLocalAsrModel = ^(NSString *tok) {
+    selectedLocalModel = [tok copy];
+  };
+  orbView.onOpenRemoteAsrConfig = ^{
+    openRemoteCfgTriggered = YES;
+  };
+  orbView.onOpenSettings = ^{
+    openSettingsTriggered = YES;
+  };
+  orbView.onSelectVoiceLang = ^(YWMacVoiceLang lang) {
+    selectedLang = lang;
+  };
+
+  NSMenu *menuA = [orbView buildToolboxMenuForTesting];
+  BOOL topStructOk =
+      (menuA.numberOfItems == 7 &&
+       [[menuA itemAtIndex:0].title isEqualToString:@"快捷工具"] && ![menuA itemAtIndex:0].enabled &&
+       [[menuA itemAtIndex:1].title isEqualToString:@"截图"] && [menuA itemAtIndex:1].enabled &&
+       [[menuA itemAtIndex:1].keyEquivalent isEqualToString:@"a"] &&
+       [menuA itemAtIndex:1].keyEquivalentModifierMask ==
+           (NSEventModifierFlagControl | NSEventModifierFlagShift) &&
+       [menuA itemAtIndex:2].isSeparatorItem &&
+       [[menuA itemAtIndex:3].title isEqualToString:@"语音设置"] && ![menuA itemAtIndex:3].enabled &&
+       [[menuA itemAtIndex:4].title isEqualToString:@"输入麦克风"] && [menuA itemAtIndex:4].submenu != nil &&
+       [[menuA itemAtIndex:5].title isEqualToString:@"语音模型"] && [menuA itemAtIndex:5].submenu != nil &&
+       [[menuA itemAtIndex:6].title isEqualToString:@"识别语种"] && [menuA itemAtIndex:6].submenu != nil);
+  t_check("YW-106-2: toolbox menu top-level groups, capture shortcut & submenus", topStructOk);
+
+  /* 验证麦克风与语种子菜单 */
+  NSMenu *micSub = [menuA itemAtIndex:4].submenu;
+  NSMenu *langSub = [menuA itemAtIndex:6].submenu;
+  BOOL micLangOk =
+      (micSub.numberOfItems == 2 &&
+       [[micSub itemAtIndex:0].title isEqualToString:@"自动（跟随系统）"] &&
+       [micSub itemAtIndex:0].state == NSControlStateValueOn &&
+       [[micSub itemAtIndex:1].title isEqualToString:@"MacBook Pro 麦克风（默认）"] &&
+       langSub.numberOfItems == 3 &&
+       [[langSub itemAtIndex:0].title isEqualToString:@"中英自动"] &&
+       [[langSub itemAtIndex:1].title isEqualToString:@"仅中文"] &&
+       [langSub itemAtIndex:1].state == NSControlStateValueOn &&
+       [[langSub itemAtIndex:2].title isEqualToString:@"仅英文"]);
+  t_check("YW-106-3: mic and language submenus reflect current state", micLangOk);
+
+  /* 验证语音模型子菜单（双模型未下载 + 远端未配置） */
+  NSMenu *modelSubA = [menuA itemAtIndex:5].submenu;
+  BOOL modelUnreadyOk =
+      (modelSubA.numberOfItems == 9 &&
+       [[modelSubA itemAtIndex:0].title isEqualToString:@"本地离线模型"] &&
+       ![modelSubA itemAtIndex:0].enabled &&
+       [[modelSubA itemAtIndex:1].title isEqualToString:@"自动（默认偏好）"] &&
+       [modelSubA itemAtIndex:1].enabled &&
+       [modelSubA itemAtIndex:1].state == NSControlStateValueOn &&
+       [[modelSubA itemAtIndex:2].title isEqualToString:@"Qwen3-ASR（未下载）"] &&
+       ![modelSubA itemAtIndex:2].enabled &&
+       [[modelSubA itemAtIndex:3].title isEqualToString:@"SenseVoice v2（未下载）"] &&
+       ![modelSubA itemAtIndex:3].enabled &&
+       [modelSubA itemAtIndex:4].isSeparatorItem &&
+       [[modelSubA itemAtIndex:5].title isEqualToString:@"远端 / 局域网语音服务"] &&
+       ![modelSubA itemAtIndex:5].enabled &&
+       [[modelSubA itemAtIndex:6].title isEqualToString:@"配置远端语音服务…"] &&
+       [modelSubA itemAtIndex:6].enabled &&
+       [modelSubA itemAtIndex:7].isSeparatorItem &&
+       [[modelSubA itemAtIndex:8].title isEqualToString:@"管理模型与远端配置…"] &&
+       [modelSubA itemAtIndex:8].enabled);
+  t_check("YW-106-4: unready local models disabled with tag & unconfigured remote action",
+          modelUnreadyOk);
+
+  /* 验证点击「截图」收起技能环 + 触发动作；点击配置远端/管理设置/选语种触发对应回调 */
+  [menuA performActionForItemAtIndex:1];
+  [modelSubA performActionForItemAtIndex:6];
+  [modelSubA performActionForItemAtIndex:8];
+  [langSub performActionForItemAtIndex:2];
+  t_check("YW-106-5: menu actions collapse ring on capture and dispatch callbacks",
+          collapsedOnCap && capTriggered && openRemoteCfgTriggered && openSettingsTriggered &&
+              selectedLang == YWMacVoiceLangEN);
+
+  /* 3. SenseVoice 就绪 + 局域网远端已配置：验证菜单标签与 yw_mac_remote_asr_set_enabled 零丢字段 */
+  NSString *svDir = [modelDir stringByAppendingPathComponent:@"sensevoice-small-yiwei"];
+  [fm createDirectoryAtPath:svDir withIntermediateDirectories:YES attributes:nil error:nil];
+  [@"stub" writeToFile:[svDir stringByAppendingPathComponent:@"model.int8.onnx"]
+            atomically:YES
+              encoding:NSUTF8StringEncoding
+                 error:nil];
+  [@"stub" writeToFile:[svDir stringByAppendingPathComponent:@"tokens.txt"]
+            atomically:YES
+              encoding:NSUTF8StringEncoding
+                 error:nil];
+
+  NSString *err = nil;
+  BOOL emptyEnableBlocked = !yw_mac_remote_asr_set_enabled(YES, &err) && (err.length > 0u);
+  BOOL emptyDisableNoop =
+      yw_mac_remote_asr_set_enabled(NO, &err) && ![fm fileExistsAtPath:remoteCfgPath];
+
+  NSString *seedJson = @"{\n"
+                       @"  \"enabled\": false,\n"
+                       @"  \"endpoint_url\": \"http://192.168.1.50:8765/v1/audio/transcriptions\",\n"
+                       @"  \"model\": \"Qwen3-ASR\",\n"
+                       @"  \"partial_model\": \"sv-partial-keep\",\n"
+                       @"  \"api_key_enc\": \"\",\n"
+                       @"  \"timeout_ms\": 9500,\n"
+                       @"  \"fallback_local\": false\n"
+                       @"}\n";
+  [seedJson writeToFile:remoteCfgPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+  orbView.asrModel = @"sensevoice";
+  NSMenu *menuB = [orbView buildToolboxMenuForTesting];
+  NSMenu *modelSubB = [menuB itemAtIndex:5].submenu;
+  BOOL svReadyRemoteOffOk =
+      ([[modelSubB itemAtIndex:2].title isEqualToString:@"Qwen3-ASR（未下载）"] &&
+       ![modelSubB itemAtIndex:2].enabled &&
+       [[modelSubB itemAtIndex:3].title isEqualToString:@"SenseVoice v2（快速轻量）"] &&
+       [modelSubB itemAtIndex:3].enabled &&
+       [modelSubB itemAtIndex:3].state == NSControlStateValueOn &&
+       [[modelSubB itemAtIndex:6].title isEqualToString:@"局域网服务（Qwen3-ASR）"] &&
+       [modelSubB itemAtIndex:6].enabled &&
+       [modelSubB itemAtIndex:6].state == NSControlStateValueOff);
+  [modelSubB performActionForItemAtIndex:3];
+  t_check("YW-106-6: SenseVoice ready checked, LAN remote label shown & local action fires",
+          emptyEnableBlocked && emptyDisableNoop && svReadyRemoteOffOk &&
+              [selectedLocalModel isEqualToString:@"sensevoice"]);
+
+  /* 翻转远端 enabled=YES -> 0600 落盘、所有其他字段 0 丢失、菜单互斥勾选远端 */
+  BOOL enableOk = yw_mac_remote_asr_set_enabled(YES, &err);
+  struct stat stRemote;
+  memset(&stRemote, 0, sizeof(stRemote));
+  BOOL statRemoteOk = (stat(remoteCfgPath.fileSystemRepresentation, &stRemote) == 0 &&
+                       ((stRemote.st_mode & 0777) == 0600));
+  NSData *afterOnData = [NSData dataWithContentsOfFile:remoteCfgPath];
+  NSDictionary *afterOn =
+      (afterOnData != nil) ? [NSJSONSerialization JSONObjectWithData:afterOnData options:0 error:nil]
+                           : nil;
+  BOOL fieldsKeptOn =
+      (enableOk && statRemoteOk && [afterOn isKindOfClass:[NSDictionary class]] &&
+       [afterOn[@"enabled"] boolValue] &&
+       [afterOn[@"endpoint_url"]
+           isEqualToString:@"http://192.168.1.50:8765/v1/audio/transcriptions"] &&
+       [afterOn[@"model"] isEqualToString:@"Qwen3-ASR"] &&
+       [afterOn[@"partial_model"] isEqualToString:@"sv-partial-keep"] &&
+       [afterOn[@"timeout_ms"] integerValue] == 9500 && ![afterOn[@"fallback_local"] boolValue]);
+
+  NSMenu *menuC = [orbView buildToolboxMenuForTesting];
+  NSMenu *modelSubC = [menuC itemAtIndex:5].submenu;
+  BOOL remoteCheckedMutexOk =
+      ([modelSubC itemAtIndex:1].state == NSControlStateValueOff &&
+       [modelSubC itemAtIndex:2].state == NSControlStateValueOff &&
+       [modelSubC itemAtIndex:3].state == NSControlStateValueOff &&
+       [modelSubC itemAtIndex:6].state == NSControlStateValueOn);
+
+  BOOL disableOk = yw_mac_remote_asr_set_enabled(NO, &err);
+  NSData *afterOffData = [NSData dataWithContentsOfFile:remoteCfgPath];
+  NSDictionary *afterOff =
+      (afterOffData != nil)
+          ? [NSJSONSerialization JSONObjectWithData:afterOffData options:0 error:nil]
+          : nil;
+  BOOL fieldsKeptOff =
+      (disableOk && [afterOff isKindOfClass:[NSDictionary class]] &&
+       ![afterOff[@"enabled"] boolValue] &&
+       [afterOff[@"partial_model"] isEqualToString:@"sv-partial-keep"] &&
+       [afterOff[@"timeout_ms"] integerValue] == 9500 && ![afterOff[@"fallback_local"] boolValue]);
+  t_check("YW-106-7: yw_mac_remote_asr_set_enabled toggles 0600 JSON losslessly & mutex checkmarks",
+          fieldsKeptOn && remoteCheckedMutexOk && fieldsKeptOff);
+
+  /* 4. Popover applyAsrModelFromMenu 同步快照与摘要 */
+  YWMacUdsClient *dummyCli =
+      [[YWMacUdsClient alloc] initWithEndpoint:[tmpDir stringByAppendingPathComponent:@"none.sock"]
+                                          role:YW_CLIENT_ROLE_TRAY_PANEL];
+  dummyCli.autoLaunchDaemon = NO;
+  YWMacStatusPopover *pop = [[YWMacStatusPopover alloc] initWithClient:dummyCli
+                                                     installStatusItem:NO];
+  BOOL snapInitEmpty = (pop.snapshot.asrModel != nil && pop.snapshot.asrModel.length == 0u);
+  [pop applyAsrModelFromMenu:@"sensevoice"];
+  BOOL popSyncOk = snapInitEmpty && [pop.snapshot.asrModel isEqualToString:@"sensevoice"] &&
+                   [pop.remoteAsrSummaryText isEqualToString:@"本地离线 · SenseVoice v2"];
+  t_check("YW-106-8: popover applyAsrModelFromMenu updates snapshot & local summary", popSyncOk);
+
+  /* 5. 截图桥接 3+1 路径测试（已运行直发 / 未运行冷启重试 / 未安装提示 / DM_PERM 未开启） */
+  __block atomic_int probeCnt = 0;
+  __block atomic_int launchCnt = 0;
+  __block NSString *lastNotice = nil;
+
+  /* 路径 A：已运行直发 */
+  yw_mac_set_tools_capture_hooks_for_testing(
+      ^BOOL(int32_t *outSt) {
+        if (outSt != NULL) *outSt = 0;
+        atomic_fetch_add(&probeCnt, 1);
+        return YES;
+      },
+      ^BOOL {
+        atomic_fetch_add(&launchCnt, 1);
+        return YES;
+      },
+      5u, 4u);
+  yw_mac_trigger_tools_capture_async(^(NSString *msg) {
+    lastNotice = [msg copy];
+  });
+  t_yw106_pump_main_until(^BOOL {
+    return atomic_load(&probeCnt) >= 1;
+  }, 500);
+  usleep(20000);
+  BOOL pathRunningOk = (atomic_load(&probeCnt) == 1 && atomic_load(&launchCnt) == 0 &&
+                        lastNotice == nil);
+
+  /* 路径 B：未运行 -> 静默冷启 -> 第 3 次重试成功 */
+  atomic_store(&probeCnt, 0);
+  atomic_store(&launchCnt, 0);
+  lastNotice = nil;
+  yw_mac_set_tools_capture_hooks_for_testing(
+      ^BOOL(int32_t *outSt) {
+        if (outSt != NULL) *outSt = 0;
+        int n = atomic_fetch_add(&probeCnt, 1) + 1;
+        return (n >= 3);
+      },
+      ^BOOL {
+        atomic_fetch_add(&launchCnt, 1);
+        return YES;
+      },
+      5u, 5u);
+  yw_mac_trigger_tools_capture_async(^(NSString *msg) {
+    lastNotice = [msg copy];
+  });
+  t_yw106_pump_main_until(^BOOL {
+    return atomic_load(&probeCnt) >= 3;
+  }, 800);
+  usleep(20000);
+  BOOL pathColdLaunchOk = (atomic_load(&launchCnt) == 1 && atomic_load(&probeCnt) == 3 &&
+                           lastNotice == nil);
+
+  /* 路径 C：未安装 YiweiTools.app -> 弹主线程轻提示 */
+  atomic_store(&probeCnt, 0);
+  atomic_store(&launchCnt, 0);
+  lastNotice = nil;
+  yw_mac_set_tools_capture_hooks_for_testing(
+      ^BOOL(int32_t *outSt) {
+        if (outSt != NULL) *outSt = 0;
+        atomic_fetch_add(&probeCnt, 1);
+        return NO;
+      },
+      ^BOOL {
+        atomic_fetch_add(&launchCnt, 1);
+        return NO;
+      },
+      5u, 3u);
+  yw_mac_trigger_tools_capture_async(^(NSString *msg) {
+    lastNotice = [msg copy];
+  });
+  t_yw106_pump_main_until(^BOOL {
+    return lastNotice != nil;
+  }, 800);
+  BOOL pathNotInstalledOk = (atomic_load(&launchCnt) == 1 && lastNotice != nil &&
+                             [lastNotice containsString:@"未找到"]);
+
+  /* 路径 D：截图功能关闭 (DM__PERM) -> 不拉起、立即提示 */
+  atomic_store(&probeCnt, 0);
+  atomic_store(&launchCnt, 0);
+  lastNotice = nil;
+  yw_mac_set_tools_capture_hooks_for_testing(
+      ^BOOL(int32_t *outSt) {
+        if (outSt != NULL) *outSt = DM__PERM;
+        atomic_fetch_add(&probeCnt, 1);
+        return NO;
+      },
+      ^BOOL {
+        atomic_fetch_add(&launchCnt, 1);
+        return YES;
+      },
+      5u, 3u);
+  yw_mac_trigger_tools_capture_async(^(NSString *msg) {
+    lastNotice = [msg copy];
+  });
+  t_yw106_pump_main_until(^BOOL {
+    return lastNotice != nil;
+  }, 800);
+  BOOL pathPermDeniedOk = (atomic_load(&probeCnt) == 1 && atomic_load(&launchCnt) == 0 &&
+                           lastNotice != nil && [lastNotice containsString:@"截图功能未开启"]);
+
+  t_check("YW-106-9: tools capture bridge covers running, cold-launch, not-installed & DM_PERM",
+          pathRunningOk && pathColdLaunchOk && pathNotInstalledOk && pathPermDeniedOk);
+
+  /* 清理测试钩子与临时文件 */
+  yw_mac_set_tools_capture_hooks_for_testing(nil, nil, 0u, 0u);
+  yw_mac_set_tools_config_path_for_testing(nil);
+  yw_mac_remote_asr_clear_memory_keychain_for_testing();
+  yw_mac_remote_asr_set_keychain_memory_mode_for_testing(NO);
+  yw_mac_remote_asr_set_config_path_for_testing(nil);
+  [fm removeItemAtPath:tmpDir error:nil];
+}
+
 int main(void)
 {
   @autoreleasepool
@@ -8537,6 +8893,7 @@ int main(void)
     test_yw083_mac_ask_cancel_main_thread_and_peer_guard();
     test_mac_multiscreen_voice_and_orb_recovery();
     test_yw104_mac_synthetic_key_closed_sequence_and_guards();
+    test_yw106_orb_toolbox_menu_and_capture_bridge();
 
     printf("test_mac_shell: %d passed, %d failed\n", g_iPass, g_iFail);
     return (g_iFail == 0) ? 0 : 1;

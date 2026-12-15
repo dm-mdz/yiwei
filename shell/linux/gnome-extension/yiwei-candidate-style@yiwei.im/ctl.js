@@ -2,7 +2,7 @@
 //
 // Yiwei Shared Control Transport — GNOME Shell 45-51 non-blocking 0600 UDS client.
 // Verifies socket ownership (same UID), 0600 mode, and NOFOLLOW_SYMLINKS before connect.
-// Zero main-thread blocking, strict 20-command whitelist, safe destroy cancellation.
+// Zero main-thread blocking, strict command whitelist, safe destroy cancellation.
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -30,7 +30,14 @@ export const CTL_CMD_WHITELIST = new Set([
     'voice-dismiss',
     'restart',
     'quit',
+    // YW-106 orb toolbox control commands
+    'orb-toolbox-state',
+    'panel-remote-asr',
 ]);
+
+const MAX_CTL_CMD_BYTES = 510;
+const MAX_CTL_MIC_BYTES = 127;
+const DEFAULT_REQUEST_TIMEOUT_MS = 500;
 
 // Commands safe to fall back to yiwei-ctl CLI when UDS socket is unavailable
 // (excludes high-frequency key-repeat orb editing commands to avoid process storms).
@@ -39,7 +46,9 @@ const CLI_FALLBACK_CMDS = new Set([
     'panel',
     'panel-settings',
     'panel-toolbox',
+    'panel-remote-asr',
     'toggle-lang',
+    'capture',
     'voice-cancel',
     'voice-copy-done',
     'voice-dismiss',
@@ -49,7 +58,39 @@ const CLI_FALLBACK_CMDS = new Set([
     'quit',
 ]);
 
+const CLI_FALLBACK_PARAM_VERBS = new Set([
+    'set-voice-lang',
+    'set-voice-mic',
+    'set-asr-model',
+]);
+
 const TEXT_ENCODER = new TextEncoder();
+
+export function isValidCtlCommand(cmd) {
+    if (typeof cmd !== 'string' || cmd.length === 0)
+        return false;
+    // Reject all C0 control chars (including \r, \n, \0, \t) and DEL
+    for (let i = 0; i < cmd.length; i++) {
+        const code = cmd.charCodeAt(i);
+        if (code < 0x20 || code === 0x7F)
+            return false;
+    }
+    if (TEXT_ENCODER.encode(cmd).length > MAX_CTL_CMD_BYTES)
+        return false;
+    if (CTL_CMD_WHITELIST.has(cmd))
+        return true;
+    if (/^set-voice-lang [012]$/.test(cmd))
+        return true;
+    if (cmd === 'set-voice-mic')
+        return true;
+    if (cmd.startsWith('set-voice-mic ')) {
+        const argBytes = TEXT_ENCODER.encode(cmd.slice(14)).length;
+        return argBytes <= MAX_CTL_MIC_BYTES;
+    }
+    if (/^set-asr-model (auto|qwen3|sensevoice|remote)$/.test(cmd))
+        return true;
+    return false;
+}
 
 export function getYiweiDataDir() {
     const xdgData = GLib.getenv('XDG_DATA_HOME');
@@ -105,9 +146,7 @@ export class YiweiCtlClient {
     }
 
     send(cmd) {
-        if (this.isDestroyed() || typeof cmd !== 'string')
-            return false;
-        if (!CTL_CMD_WHITELIST.has(cmd) || /[\r\n\0]/.test(cmd))
+        if (this.isDestroyed() || !isValidCtlCommand(cmd))
             return false;
 
         const sockPath = getCtlSocketPath();
@@ -173,6 +212,155 @@ export class YiweiCtlClient {
         }
     }
 
+    request(cmd, onReply, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
+        if (typeof onReply !== 'function')
+            return false;
+
+        let finished = false;
+        let timeoutId = 0;
+        let parentCancelId = 0;
+        let activeConn = null;
+        const parentCancel = this._cancellable;
+        const reqCancel = new Gio.Cancellable();
+
+        const cleanup = () => {
+            if (timeoutId) {
+                GLib.Source.remove(timeoutId);
+                timeoutId = 0;
+            }
+            if (parentCancelId && parentCancel) {
+                try {
+                    parentCancel.disconnect(parentCancelId);
+                } catch (_e) {
+                    // Already disconnected or disposed
+                }
+                parentCancelId = 0;
+            }
+            if (activeConn) {
+                this._closeQuietly(activeConn);
+                activeConn = null;
+            }
+        };
+
+        const finish = reply => {
+            if (finished)
+                return;
+            finished = true;
+            cleanup();
+            if (this.isDestroyed())
+                return;
+            try {
+                onReply(reply);
+            } catch (_e) {
+                // Keep GNOME Shell compositor resilient
+            }
+        };
+
+        if (this.isDestroyed() || !isValidCtlCommand(cmd)) {
+            finish(null);
+            return false;
+        }
+
+        const sockPath = getCtlSocketPath();
+        if (!sockPath || !verifySocket0600(sockPath)) {
+            finish(null);
+            return false;
+        }
+
+        if (parentCancel) {
+            if (parentCancel.is_cancelled()) {
+                finish(null);
+                return false;
+            }
+            parentCancelId = parentCancel.connect(() => {
+                reqCancel.cancel();
+                finish(null);
+            });
+        }
+
+        const ms = (typeof timeoutMs === 'number' && timeoutMs > 0)
+            ? Math.trunc(timeoutMs)
+            : DEFAULT_REQUEST_TIMEOUT_MS;
+        timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            timeoutId = 0;
+            reqCancel.cancel();
+            finish(null);
+            return GLib.SOURCE_REMOVE;
+        });
+
+        try {
+            const addr = Gio.UnixSocketAddress.new(sockPath);
+            const client = new Gio.SocketClient();
+            client.set_timeout(1);
+            client.connect_async(addr, reqCancel, (cli, res) => {
+                let conn = null;
+                try {
+                    conn = cli.connect_finish(res);
+                } catch (_e) {
+                    finish(null);
+                    return;
+                }
+
+                if (finished || this.isDestroyed() || !conn) {
+                    this._closeQuietly(conn);
+                    finish(null);
+                    return;
+                }
+                activeConn = conn;
+
+                try {
+                    const out = conn.get_output_stream();
+                    const payload = new GLib.Bytes(TEXT_ENCODER.encode(`${cmd}\n`));
+                    out.write_bytes_async(
+                        payload,
+                        GLib.PRIORITY_DEFAULT,
+                        reqCancel,
+                        (stream, wRes) => {
+                            try {
+                                stream.write_bytes_finish(wRes);
+                            } catch (_e) {
+                                finish(null);
+                                return;
+                            }
+                            if (finished || this.isDestroyed()) {
+                                finish(null);
+                                return;
+                            }
+                            try {
+                                const dataIn = new Gio.DataInputStream({
+                                    base_stream: conn.get_input_stream(),
+                                });
+                                dataIn.read_line_utf8_async(
+                                    GLib.PRIORITY_DEFAULT,
+                                    reqCancel,
+                                    (inStream, rRes) => {
+                                        let line = null;
+                                        try {
+                                            const [raw] = inStream.read_line_utf8_finish(rRes);
+                                            line = (typeof raw === 'string') ? raw : null;
+                                        } catch (_e) {
+                                            line = null;
+                                        }
+                                        finish(line);
+                                    }
+                                );
+                            } catch (_e) {
+                                finish(null);
+                            }
+                        }
+                    );
+                } catch (_e) {
+                    finish(null);
+                }
+            });
+            return true;
+        } catch (_e) {
+            reqCancel.cancel();
+            finish(null);
+            return false;
+        }
+    }
+
     destroy() {
         if (this._destroyed)
             return;
@@ -195,12 +383,22 @@ export class YiweiCtlClient {
     }
 
     _fallbackSpawnCtl(cmd) {
-        if (this.isDestroyed() || !CLI_FALLBACK_CMDS.has(cmd))
+        if (this.isDestroyed() || !isValidCtlCommand(cmd))
             return;
+        let argvTail = null;
+        if (CLI_FALLBACK_CMDS.has(cmd)) {
+            argvTail = [cmd];
+        } else {
+            const sp = cmd.indexOf(' ');
+            const verb = (sp >= 0) ? cmd.slice(0, sp) : cmd;
+            if (!CLI_FALLBACK_PARAM_VERBS.has(verb))
+                return;
+            argvTail = (sp >= 0 && sp + 1 < cmd.length) ? [verb, cmd.slice(sp + 1)] : [verb];
+        }
         try {
             const localBin = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'yiwei-ctl']);
             const exe = GLib.file_test(localBin, GLib.FileTest.IS_EXECUTABLE) ? localBin : 'yiwei-ctl';
-            Gio.Subprocess.new([exe, cmd], Gio.SubprocessFlags.NONE);
+            Gio.Subprocess.new([exe, ...argvTail], Gio.SubprocessFlags.NONE);
         } catch (_e) {
             // Silently ignore if yiwei-ctl is not installed
         }

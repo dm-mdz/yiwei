@@ -217,7 +217,8 @@ typedef enum yw_settings_subop
   YW_SUBOP_SETTINGS_VOICE_ENABLED = 7u,
   YW_SUBOP_SETTINGS_VOICE_LANG = 9u,
   YW_SUBOP_SETTINGS_VOICE_MIC = 10u,
-  YW_SUBOP_SETTINGS_VOICE_FLOAT_BTN = 11u
+  YW_SUBOP_SETTINGS_VOICE_FLOAT_BTN = 11u,
+  YW_SUBOP_SETTINGS_ASR_MODEL = 12u
 } yw_settings_subop_et;
 
 /* ==================== 12 个 TopicID（0x8101..0x8701，按角色精准订阅） ==================== */
@@ -237,7 +238,7 @@ typedef enum yw_ipc_topic
   YW_TOPIC_CAPTURE_EVENT = 0x8701u      /* TRAY_PANEL（截图/贴图/热池事件） */
 } yw_ipc_topic_et;
 
-/* ==================== 98 个 TLV Tag（大端定宽，UTF-8 线上不带 NUL） ==================== */
+/* ==================== 99 个 TLV Tag（大端定宽，UTF-8 线上不带 NUL） ==================== */
 typedef enum yw_ipc_tag
 {
   /* 通用 0x00xx (7) */
@@ -288,7 +289,7 @@ typedef enum yw_ipc_tag
   YW_T_TOTAL_BYTES = 0x0304u, /* u64 (8, repeatable <=16) */
   YW_T_MIRROR_IDX = 0x0305u,  /* u8  (1) */
 
-  /* Settings 0x04xx (14) */
+  /* Settings 0x04xx (15) */
   YW_T_CFG_VER = 0x0401u,           /* u32 (4) */
   YW_T_VOICE_ENABLED = 0x0403u,     /* u8  (1) */
   YW_T_HOTKEY_BLOB = 0x0404u,       /* bytes (exact 12) */
@@ -303,6 +304,7 @@ typedef enum yw_ipc_tag
   YW_T_VOICE_FLOAT_BTN = 0x0413u,   /* u8  (1) 桌面悬浮语音小钮开关（0=关, 1=开） */
   YW_T_AUDIO_DEV_NAME = 0x0414u,    /* str (<=128, repeatable <=32) 录音设备名称 */
   YW_T_AUDIO_DEV_DEFAULT = 0x0415u, /* u8  (1, repeatable <=32) 是否为系统默认录音设备 */
+  YW_T_ASR_MODEL = 0x0416u,         /* str (<=64, 空串/"auto"=自动偏好, "qwen3" / "sensevoice") */
 
   /* Updater 0x05xx (4) */
   YW_T_UPD_STATE = 0x0501u,      /* u8  (1) */

@@ -1194,6 +1194,7 @@ static int yw__ime_on_sync_snapshot(dm_io void *pvArg)
     (void)dm_tlv_put_str(&stWr, YW_T_VOICE_MIC_DEV, pstSc->pstCfg->acVoiceMicDevice);
     (void)dm_tlv_put_u8(&stWr, YW_T_VOICE_FLOAT_BTN,
                         (DM_TRUE == pstSc->pstCfg->bVoiceFloatBtn) ? 1u : 0u);
+    (void)dm_tlv_put_str(&stWr, YW_T_ASR_MODEL, pstSc->pstCfg->acAsrModel);
   }
 
   yw_sc_reply_tlv(pstMsg->u64ConnID, pstMsg->u32Seq, DM_SUCCESS, &stWr);

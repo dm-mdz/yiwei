@@ -35,9 +35,11 @@
 #include "yw_tray_aux.h"
 #include "yw_tray_p2.h"
 #include "yw_tray_panel.h"
+#include "yw_tray_remote_asr.h"
 #include "yw_tray_upgrade.h"
 #include "yw_win_common.h"
 #include "yw_win_float_orb.h"
+#include "yw_win_menu.h"
 #include "yw_win_icon.h"
 #include "yw_win_pipe.h"
 #include "yw_win_res.h"
@@ -891,6 +893,140 @@ static void yw__act_orb_send_return(dm_io void *pvUser)
   return;
 }
 
+static void yw__tray_show_tab(dm_io yw_tray_app_st *pstApp, dm_in int iTab, dm_in POINT ptAnchor);
+
+static int yw__tray_probe_local_model_ready(dm_in const char *pcSnapModelDir,
+                                            dm_in const char *pcModelToken)
+{
+  yw_win_local_asr_info_st stInfo;
+  wchar_t awRoot[MAX_PATH * 2];
+
+  if ((NULL != pcSnapModelDir) && ('\0' != pcSnapModelDir[0]) &&
+      (yw_win_utf8_to_wide(pcSnapModelDir, awRoot, MAX_PATH * 2u) > 0) &&
+      (0 != yw_tray_probe_local_asr_in_dir(awRoot, pcModelToken, &stInfo)))
+  {
+    return 1;
+  }
+  {
+    wchar_t awExe[MAX_PATH];
+    DWORD dwN = GetModuleFileNameW(NULL, awExe, (DWORD)MAX_PATH);
+    if ((dwN > 0u) && (dwN < (DWORD)MAX_PATH))
+    {
+      wchar_t *pwSlash = wcsrchr(awExe, L'\\');
+      if (NULL == pwSlash) pwSlash = wcsrchr(awExe, L'/');
+      if (NULL != pwSlash)
+      {
+        *pwSlash = L'\0';
+        (void)_snwprintf(awRoot, MAX_PATH * 2u, L"%ls\\models", awExe);
+        awRoot[MAX_PATH * 2u - 1u] = L'\0';
+        if (0 != yw_tray_probe_local_asr_in_dir(awRoot, pcModelToken, &stInfo)) return 1;
+      }
+    }
+  }
+  {
+    wchar_t awLocal[MAX_PATH];
+    DWORD dwN = GetEnvironmentVariableW(L"LOCALAPPDATA", awLocal, (DWORD)MAX_PATH);
+    if ((dwN > 0u) && (dwN < (DWORD)MAX_PATH))
+    {
+      (void)_snwprintf(awRoot, MAX_PATH * 2u, L"%ls\\Yiwei\\models", awLocal);
+      awRoot[MAX_PATH * 2u - 1u] = L'\0';
+      if (0 != yw_tray_probe_local_asr_in_dir(awRoot, pcModelToken, &stInfo)) return 1;
+    }
+  }
+  return 0;
+}
+
+static void yw__act_orb_query_toolbox(dm_io void *pvUser,
+                                      dm_out yw_win_toolbox_menu_state_st *pstOut)
+{
+  yw_tray_app_st *pstApp = (yw_tray_app_st *)pvUser;
+
+  if ((NULL == pstApp) || (NULL == pstOut)) return;
+  memset(pstOut, 0, sizeof(*pstOut));
+  (void)snprintf(pstOut->acCapHotkey, sizeof(pstOut->acCapHotkey), "%s",
+                 ('\0' != pstApp->stP2.stState.acCapHotkey[0]) ? pstApp->stP2.stState.acCapHotkey
+                                                               : "shift+ctrl+a");
+  pstOut->bCapEnabled =
+      (0u != (pstApp->stP2.stState.u8Flags & YW_P2_CFG_FLAG_CAP_ENABLED)) ? 1 : 0;
+  pstOut->u8VoiceLang = pstApp->stSnap.u8VoiceLang;
+  (void)snprintf(pstOut->acMicDev, sizeof(pstOut->acMicDev), "%s", pstApp->stSnap.acVoiceMicDev);
+  yw__act_query_mics(pstApp, &pstOut->stMics);
+  pstOut->eLocalPref = yw_shell_p1_parse_asr_model_pref(pstApp->stSnap.acAsrModel);
+  pstOut->bQwen3Ready = yw__tray_probe_local_model_ready(pstApp->stSnap.acModelDir, "qwen3");
+  pstOut->bSenseVoiceReady =
+      yw__tray_probe_local_model_ready(pstApp->stSnap.acModelDir, "sensevoice");
+  (void)yw_tray_remote_asr_get_menu_info(&pstOut->bRemoteConfigured, &pstOut->bRemoteEnabled,
+                                         pstOut->acRemoteLabel, sizeof(pstOut->acRemoteLabel));
+  return;
+}
+
+static void yw__act_orb_trigger_capture(dm_io void *pvUser)
+{
+  yw_tray_app_st *pstApp = (yw_tray_app_st *)pvUser;
+  if (NULL != pstApp) yw_tray_p2_trigger_cap(&pstApp->stP2, (uint8)YW_CAP_MODE_SHOT);
+  return;
+}
+
+static void yw__act_orb_select_local_asr_model(dm_io void *pvUser, dm_in const char *pcModelToken)
+{
+  yw_tray_app_st *pstApp = (yw_tray_app_st *)pvUser;
+  uint8 au8Req[96];
+  uint8 au8Resp[64];
+  const char *pcSafe = (NULL != pcModelToken) ? pcModelToken : "";
+  size_t uReqLen = 0u;
+  int32 i32St = 0;
+  int bRemoteOn = 0;
+
+  if (NULL == pstApp) return;
+  (void)yw_tray_remote_asr_get_menu_info(NULL, &bRemoteOn, NULL, 0u);
+  if (0 != bRemoteOn) (void)yw_tray_remote_asr_set_enabled(0);
+  uReqLen = yw_shell_p1_enc_tlv_str(au8Req, sizeof(au8Req), YW_T_ASR_MODEL, pcSafe);
+  if ((DM_PLUG_OK == yw__tray_rpc(pstApp, (uint16)YW_OP_SETTINGS_UPDATE,
+                                  (uint16)YW_SUBOP_SETTINGS_ASR_MODEL, au8Req, uReqLen, au8Resp,
+                                  sizeof(au8Resp), NULL, &i32St)) &&
+      (0 == i32St))
+  {
+    (void)snprintf(pstApp->stSnap.acAsrModel, sizeof(pstApp->stSnap.acAsrModel), "%s", pcSafe);
+  }
+  yw__tray_sync_all(pstApp);
+  return;
+}
+
+static void yw__act_orb_select_remote_asr(dm_io void *pvUser)
+{
+  yw_tray_app_st *pstApp = (yw_tray_app_st *)pvUser;
+  if ((NULL != pstApp) && (0 != yw_tray_remote_asr_set_enabled(1))) yw__tray_sync_all(pstApp);
+  return;
+}
+
+static void yw__act_on_remote_asr_changed(dm_io void *pvUser)
+{
+  yw_tray_app_st *pstApp = (yw_tray_app_st *)pvUser;
+  yw_tray_remote_asr_refresh_summary();
+  if (NULL != pstApp) yw__tray_sync_all(pstApp);
+  return;
+}
+
+static void yw__act_orb_open_remote_asr_config(dm_io void *pvUser)
+{
+  yw_tray_app_st *pstApp = (yw_tray_app_st *)pvUser;
+  if (NULL != pstApp)
+    yw_tray_remote_asr_show_dialog(pstApp->hInst, pstApp->hwndHost, yw__act_on_remote_asr_changed,
+                                   pstApp);
+  return;
+}
+
+static void yw__act_orb_open_settings(dm_io void *pvUser)
+{
+  yw_tray_app_st *pstApp = (yw_tray_app_st *)pvUser;
+  POINT pt = {0, 0};
+  if (NULL == pstApp) return;
+  (void)GetCursorPos(&pt);
+  yw__tray_sync_all(pstApp);
+  yw__tray_show_tab(pstApp, 0, pt);
+  return;
+}
+
 static void yw__act_disable_float_btn(dm_io void *pvUser)
 {
   yw_tray_app_st *pstApp = (yw_tray_app_st *)pvUser;
@@ -1400,10 +1536,20 @@ static void yw__tray_init_subsystems(dm_io yw_tray_app_st *pstApp)
       .pfCopyText = yw__act_vbar_copy,             .pfOnStopVoice = yw__act_vbar_stop,
       .pvUser = pstApp};
   yw_win_float_orb_ops_st stOrbOps = {
-      .pfToggleVoice = yw__act_orb_toggle_voice, .pfQueryMics = yw__act_query_mics,
-      .pfSelectMic = yw__act_select_mic,         .pfSelectVoiceLang = yw__act_set_voice_lang,
-      .pfDisableOrb = yw__act_disable_float_btn, .pfKeepPartial = yw__act_orb_keep_partial,
-      .pfSendReturn = yw__act_orb_send_return,   .pvUser = pstApp};
+      .pfToggleVoice = yw__act_orb_toggle_voice,
+      .pfQueryMics = yw__act_query_mics,
+      .pfSelectMic = yw__act_select_mic,
+      .pfSelectVoiceLang = yw__act_set_voice_lang,
+      .pfDisableOrb = yw__act_disable_float_btn,
+      .pfKeepPartial = yw__act_orb_keep_partial,
+      .pfSendReturn = yw__act_orb_send_return,
+      .pfQueryToolbox = yw__act_orb_query_toolbox,
+      .pfTriggerCapture = yw__act_orb_trigger_capture,
+      .pfSelectLocalAsrModel = yw__act_orb_select_local_asr_model,
+      .pfSelectRemoteAsr = yw__act_orb_select_remote_asr,
+      .pfOpenRemoteAsrConfig = yw__act_orb_open_remote_asr_config,
+      .pfOpenSettings = yw__act_orb_open_settings,
+      .pvUser = pstApp};
   char acEndpoint[256];
 
   pstApp->pstPanel = yw_tray_panel_create(pstApp->hInst, &stPanelOps);

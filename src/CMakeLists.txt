@@ -263,6 +263,9 @@ if(APPLE)
     add_test(NAME test_mac_ocr COMMAND test_mac_ocr)
   endif()
 elseif(WIN32)
+  target_include_directories(yiwei_capture PRIVATE
+    "${CMAKE_SOURCE_DIR}/shell/common"
+  )
   target_link_libraries(yiwei_capture PRIVATE
     user32
     gdi32

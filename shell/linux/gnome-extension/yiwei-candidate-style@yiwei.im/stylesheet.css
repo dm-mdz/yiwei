@@ -406,3 +406,12 @@
     background-color: #374045;
     color: #F2F2F0;
 }
+
+/* ==================== Orb Toolbox PopupMenu Shortcut Hint ==================== */
+
+.yiwei-toolbox-shortcut {
+    padding-left: 18px;
+    font-size: 11.5px;
+    font-weight: 500;
+    opacity: 0.62;
+}

@@ -138,6 +138,7 @@ static void yw__ctrl_encode_cfg_tlvs(dm_in const yw_cfg_st *pstCfg, dm_io dm_tlv
   (void)dm_tlv_put_u8(pstWr, YW_T_VOICE_LANG, pstCfg->u8VoiceLang);
   (void)dm_tlv_put_str(pstWr, YW_T_VOICE_MIC_DEV, pstCfg->acVoiceMicDevice);
   (void)dm_tlv_put_u8(pstWr, YW_T_VOICE_FLOAT_BTN, (DM_TRUE == pstCfg->bVoiceFloatBtn) ? 1u : 0u);
+  (void)dm_tlv_put_str(pstWr, YW_T_ASR_MODEL, pstCfg->acAsrModel);
   return;
 }
 
@@ -163,13 +164,72 @@ static int yw__ctrl_on_settings_get_all(dm_io void *pvArg)
   return DM_SUCCESS;
 }
 
+static bool_t yw__ctrl_str_ieq(dm_in const char *pcA, dm_in const char *pcB)
+{
+  size_t uI = 0u;
+
+  if ((NULL == pcA) || (NULL == pcB))
+  {
+    return DM_FALSE;
+  }
+  while (('\0' != pcA[uI]) && ('\0' != pcB[uI]))
+  {
+    char cA = pcA[uI];
+    char cB = pcB[uI];
+    if (('A' <= cA) && (cA <= 'Z'))
+    {
+      cA = (char)(cA + ('a' - 'A'));
+    }
+    if (('A' <= cB) && (cB <= 'Z'))
+    {
+      cB = (char)(cB + ('a' - 'A'));
+    }
+    if (cA != cB)
+    {
+      return DM_FALSE;
+    }
+    uI++;
+  }
+  return (pcA[uI] == pcB[uI]) ? DM_TRUE : DM_FALSE;
+}
+
+static int yw__ctrl_normalize_asr_model(dm_in const char *pcRaw, dm_out char acOut[64])
+{
+  if ((NULL == pcRaw) || (NULL == acOut))
+  {
+    return DM_INVALID;
+  }
+  if (('\0' == pcRaw[0]) || (DM_TRUE == yw__ctrl_str_ieq(pcRaw, "auto")))
+  {
+    acOut[0] = '\0';
+    return DM_SUCCESS;
+  }
+  if ((DM_TRUE == yw__ctrl_str_ieq(pcRaw, "qwen3")) ||
+      (DM_TRUE == yw__ctrl_str_ieq(pcRaw, "qwen3-asr")) ||
+      (DM_TRUE == yw__ctrl_str_ieq(pcRaw, YW_ASR_MANIFEST_MODEL_ID)) ||
+      (DM_TRUE == yw__ctrl_str_ieq(pcRaw, YW_ASR_QWEN3_DIR_NAME)))
+  {
+    yw_str_copy(acOut, 64u, "qwen3");
+    return DM_SUCCESS;
+  }
+  if ((DM_TRUE == yw__ctrl_str_ieq(pcRaw, "sensevoice")) ||
+      (DM_TRUE == yw__ctrl_str_ieq(pcRaw, "sensevoice-small")) ||
+      (DM_TRUE == yw__ctrl_str_ieq(pcRaw, YW_ASR_SENSEVOICE_DIR_NAME)))
+  {
+    yw_str_copy(acOut, 64u, "sensevoice");
+    return DM_SUCCESS;
+  }
+  return DM_INVALID;
+}
+
 static bool_t yw__ctrl_subop_valid(dm_in uint16 u16SubOp)
 {
   return ((YW_SUBOP_SETTINGS_HOTKEY == u16SubOp) || (YW_SUBOP_SETTINGS_IDLE_MIN == u16SubOp) ||
           (YW_SUBOP_SETTINGS_MODEL_DIR == u16SubOp) || (YW_SUBOP_SETTINGS_DICT_MODE == u16SubOp) ||
           (YW_SUBOP_SETTINGS_VOICE_ENABLED == u16SubOp) ||
           (YW_SUBOP_SETTINGS_VOICE_LANG == u16SubOp) || (YW_SUBOP_SETTINGS_VOICE_MIC == u16SubOp) ||
-          (YW_SUBOP_SETTINGS_VOICE_FLOAT_BTN == u16SubOp))
+          (YW_SUBOP_SETTINGS_VOICE_FLOAT_BTN == u16SubOp) ||
+          (YW_SUBOP_SETTINGS_ASR_MODEL == u16SubOp))
              ? DM_TRUE
              : DM_FALSE;
 }
@@ -257,6 +317,20 @@ static int yw__ctrl_apply_subop(dm_in uint16 u16SubOp, dm_in const dm_tlv_item_s
       return DM_INVALID;
     }
     pstNext->bVoiceFloatBtn = (0u != u8Val) ? DM_TRUE : DM_FALSE;
+    *pbMatched = DM_TRUE;
+    return DM_SUCCESS;
+  }
+  if ((YW_SUBOP_SETTINGS_ASR_MODEL == u16SubOp) && (YW_T_ASR_MODEL == pstItem->u16Tag))
+  {
+    char acRaw[64];
+    if (1 != dm_tlv_as_cstr(pstItem, acRaw, sizeof(acRaw)))
+    {
+      return DM_INVALID;
+    }
+    if (DM_SUCCESS != yw__ctrl_normalize_asr_model(acRaw, pstNext->acAsrModel))
+    {
+      return DM_INVALID;
+    }
     *pbMatched = DM_TRUE;
     return DM_SUCCESS;
   }

@@ -814,3 +814,247 @@ int yw_tray_p2_bridge_write_orb_state(dm_in const yw_tray_orb_state_st *pstState
   }
   return 0;
 }
+
+static int yw_br__file_nonempty(dm_in const char *pcPath)
+{
+  struct stat st;
+
+  if ((NULL == pcPath) || ('\0' == pcPath[0]))
+  {
+    return 0;
+  }
+  return ((0 == stat(pcPath, &st)) && S_ISREG(st.st_mode) && (st.st_size > 0)) ? 1 : 0;
+}
+
+static uint8_t yw_br__probe_qwen3_ready(dm_in const char *pcModelDir)
+{
+  static const char *const s_apcReqFiles[] = {
+      "conv_frontend.onnx",
+      "encoder.int8.onnx",
+      "decoder.int8.onnx",
+      "tokenizer/vocab.json",
+  };
+  char acPath[640];
+  size_t uI = 0u;
+
+  if ((NULL == pcModelDir) || ('\0' == pcModelDir[0]))
+  {
+    return 0u;
+  }
+  for (uI = 0u; uI < (sizeof(s_apcReqFiles) / sizeof(s_apcReqFiles[0])); uI++)
+  {
+    int iWr = snprintf(acPath, sizeof(acPath), "%s/%s/%s", pcModelDir, YW_SHELL_MODEL_DIR_QWEN3,
+                       s_apcReqFiles[uI]);
+    if ((iWr <= 0) || ((size_t)iWr >= sizeof(acPath)) || (0 == yw_br__file_nonempty(acPath)))
+    {
+      return 0u;
+    }
+  }
+  return 1u;
+}
+
+static uint8_t yw_br__probe_sensevoice_ready(dm_in const char *pcModelDir)
+{
+  char acPath[640];
+  int iWr = 0;
+
+  if ((NULL == pcModelDir) || ('\0' == pcModelDir[0]))
+  {
+    return 0u;
+  }
+  iWr = snprintf(acPath, sizeof(acPath), "%s/%s/tokens.txt", pcModelDir,
+                 YW_SHELL_MODEL_DIR_SENSEVOICE);
+  if ((iWr <= 0) || ((size_t)iWr >= sizeof(acPath)) || (0 == yw_br__file_nonempty(acPath)))
+  {
+    return 0u;
+  }
+  iWr = snprintf(acPath, sizeof(acPath), "%s/%s/model.int8.onnx", pcModelDir,
+                 YW_SHELL_MODEL_DIR_SENSEVOICE);
+  if ((iWr > 0) && ((size_t)iWr < sizeof(acPath)) && (0 != yw_br__file_nonempty(acPath)))
+  {
+    return 1u;
+  }
+  iWr = snprintf(acPath, sizeof(acPath), "%s/%s/model.onnx", pcModelDir,
+                 YW_SHELL_MODEL_DIR_SENSEVOICE);
+  if ((iWr > 0) && ((size_t)iWr < sizeof(acPath)) && (0 != yw_br__file_nonempty(acPath)))
+  {
+    return 1u;
+  }
+  return 0u;
+}
+
+int yw_tray_p2_bridge_format_toolbox_json(dm_in const yw_tray_toolbox_state_in_st *pstIn,
+                                          dm_out char *pcOut, dm_in size_t uCap)
+{
+  yw_br_json_buf_st stJ;
+  char acDefModelDir[512];
+  char acRemPath[512];
+  char acRemLabel[128];
+  const char *pcModelDir = NULL;
+  const char *pcRemPath = NULL;
+  const char *pcCapHk = "ctrl+shift+a";
+  const char *pcAsrTok = "auto";
+  yw_shell_asr_model_pref_et ePref = YW_SHELL_ASR_PREF_AUTO;
+  yw_shell_remote_asr_cfg_st stRem;
+  uint8_t bQwen3Ready = 0u;
+  uint8_t bSvReady = 0u;
+  uint8_t bRemConfigured = 0u;
+  uint8_t bRemEnabled = 0u;
+  uint8_t u8Lang = 0u;
+  uint32_t uI = 0u;
+  uint32_t uAddedMics = 0u;
+
+  if ((NULL == pstIn) || (NULL == pcOut) || (uCap < 256u))
+  {
+    return -1;
+  }
+  pcOut[0] = '\0';
+  acDefModelDir[0] = '\0';
+  acRemPath[0] = '\0';
+  acRemLabel[0] = '\0';
+
+  if ((NULL != pstIn->pcCapHotkey) && ('\0' != pstIn->pcCapHotkey[0]))
+  {
+    pcCapHk = pstIn->pcCapHotkey;
+  }
+  u8Lang = (pstIn->u8VoiceLang <= 2u) ? pstIn->u8VoiceLang : 0u;
+  ePref = yw_shell_p1_parse_asr_model_pref(pstIn->pcAsrModel);
+  if (YW_SHELL_ASR_PREF_QWEN3 == ePref)
+  {
+    pcAsrTok = "qwen3";
+  }
+  else if (YW_SHELL_ASR_PREF_SENSEVOICE == ePref)
+  {
+    pcAsrTok = "sensevoice";
+  }
+
+  if ((NULL != pstIn->pcModelDir) && ('\0' != pstIn->pcModelDir[0]))
+  {
+    pcModelDir = pstIn->pcModelDir;
+  }
+  else if (0 == yw_tray_panel_data_file_path("models", acDefModelDir, sizeof(acDefModelDir)))
+  {
+    pcModelDir = acDefModelDir;
+  }
+  bQwen3Ready = yw_br__probe_qwen3_ready(pcModelDir);
+  bSvReady = yw_br__probe_sensevoice_ready(pcModelDir);
+
+  if ((NULL != pstIn->pcRemoteJsonPath) && ('\0' != pstIn->pcRemoteJsonPath[0]))
+  {
+    pcRemPath = pstIn->pcRemoteJsonPath;
+  }
+  else if (0 == yw_tray_panel_data_file_path("asr_remote.json", acRemPath, sizeof(acRemPath)))
+  {
+    pcRemPath = acRemPath;
+  }
+  if ((NULL != pcRemPath) && (DM_PLUG_OK == yw_linux_ipc_remote_asr_load_file(pcRemPath, &stRem)))
+  {
+    int bIsLan = 0;
+    if (0 != yw_shell_remote_asr_format_menu_label(&stRem, &bIsLan, acRemLabel, sizeof(acRemLabel)))
+    {
+      bRemConfigured = 1u;
+      bRemEnabled = (0 != stRem.bEnabled) ? 1u : 0u;
+    }
+  }
+
+  stJ.pcBuf = pcOut;
+  stJ.uCap = uCap;
+  stJ.uPos = 0u;
+  stJ.iErr = 0;
+
+  yw_br__jbuf_puts(&stJ, "{\"cap_enabled\":");
+  yw_br__jbuf_put_bool(&stJ, pstIn->bCapEnabled);
+  yw_br__jbuf_puts(&stJ, ",\"cap_hotkey\":");
+  yw_br__jbuf_put_str(&stJ, pcCapHk, 63u);
+  yw_br__jbuf_puts(&stJ, ",\"voice_lang\":");
+  yw_br__jbuf_put_u32(&stJ, (uint32_t)u8Lang);
+  yw_br__jbuf_puts(&stJ, ",\"mic_dev\":");
+  yw_br__jbuf_put_str(&stJ, (NULL != pstIn->pcMicDev) ? pstIn->pcMicDev : "", 127u);
+  yw_br__jbuf_puts(&stJ, ",\"mics\":[");
+  if (NULL != pstIn->pstMics)
+  {
+    uint32_t uCnt = (pstIn->pstMics->u32Count <= YW_IPC_AUDIO_DEV_MAX) ? pstIn->pstMics->u32Count
+                                                                       : YW_IPC_AUDIO_DEV_MAX;
+    for (uI = 0u; (uI < uCnt) && (0 == stJ.iErr); uI++)
+    {
+      const yw_shell_p1_audio_dev_st *pstDev = &pstIn->pstMics->astDevs[uI];
+      if ('\0' == pstDev->acName[0])
+      {
+        continue;
+      }
+      if ((stJ.uCap - stJ.uPos) < 512u)
+      {
+        break;
+      }
+      if (uAddedMics > 0u)
+      {
+        yw_br__jbuf_put_raw(&stJ, ",", 1u);
+      }
+      yw_br__jbuf_puts(&stJ, "{\"name\":");
+      yw_br__jbuf_put_str(&stJ, pstDev->acName, sizeof(pstDev->acName) - 1u);
+      yw_br__jbuf_puts(&stJ, ",\"default\":");
+      yw_br__jbuf_put_bool(&stJ, pstDev->u8IsDefault);
+      yw_br__jbuf_put_raw(&stJ, "}", 1u);
+      uAddedMics++;
+    }
+  }
+  yw_br__jbuf_puts(&stJ, "],\"asr_model\":");
+  yw_br__jbuf_put_str(&stJ, pcAsrTok, 31u);
+  yw_br__jbuf_puts(&stJ, ",\"qwen3_ready\":");
+  yw_br__jbuf_put_bool(&stJ, bQwen3Ready);
+  yw_br__jbuf_puts(&stJ, ",\"sensevoice_ready\":");
+  yw_br__jbuf_put_bool(&stJ, bSvReady);
+  yw_br__jbuf_puts(&stJ, ",\"remote_configured\":");
+  yw_br__jbuf_put_bool(&stJ, bRemConfigured);
+  yw_br__jbuf_puts(&stJ, ",\"remote_enabled\":");
+  yw_br__jbuf_put_bool(&stJ, bRemEnabled);
+  yw_br__jbuf_puts(&stJ, ",\"remote_label\":");
+  yw_br__jbuf_put_str(&stJ, acRemLabel, sizeof(acRemLabel) - 1u);
+  yw_br__jbuf_put_raw(&stJ, "}", 1u);
+
+  if (0 != stJ.iErr)
+  {
+    pcOut[0] = '\0';
+    return -1;
+  }
+  return 0;
+}
+
+int yw_tray_p2_bridge_set_remote_asr_enabled(dm_in uint8_t bEnabled)
+{
+  char acPath[512];
+  char acErr[192];
+  yw_shell_remote_asr_cfg_st stCfg;
+  int iLoadRc = 0;
+  int iWant = (0u != bEnabled) ? 1 : 0;
+
+  if (0 != yw_tray_panel_data_file_path("asr_remote.json", acPath, sizeof(acPath)))
+  {
+    return YW_TRAY_REM_ERR_IO;
+  }
+  iLoadRc = yw_linux_ipc_remote_asr_load_file(acPath, &stCfg);
+  if (DM_PLUG_OK != iLoadRc)
+  {
+    return (0 == iWant) ? YW_TRAY_REM_OK : YW_TRAY_REM_ERR_NOT_CFG;
+  }
+  if (0 != iWant)
+  {
+    acErr[0] = '\0';
+    if (('\0' == stCfg.acEndpointUrl[0]) ||
+        (0 == yw_shell_remote_asr_validate_url(stCfg.acEndpointUrl, acErr, sizeof(acErr))))
+    {
+      return YW_TRAY_REM_ERR_NOT_CFG;
+    }
+  }
+  if (((0 != stCfg.bEnabled) ? 1 : 0) == iWant)
+  {
+    return YW_TRAY_REM_OK;
+  }
+  stCfg.bEnabled = iWant;
+  acErr[0] = '\0';
+  if (DM_PLUG_OK != yw_linux_ipc_remote_asr_save_file(acPath, &stCfg, acErr, sizeof(acErr)))
+  {
+    return YW_TRAY_REM_ERR_IO;
+  }
+  return YW_TRAY_REM_OK;
+}

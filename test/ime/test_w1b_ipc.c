@@ -71,6 +71,7 @@ typedef struct yw_ipc_ctx
 {
   yw_daemon_t *pstDaemon;
   const char *pcIpcPath;
+  const char *pcWorkDir;
   dm_conn_id_t u64ImeConn;
   dm_conn_id_t u64TrayConn;
   dm_conn_id_t u64DropConn;
@@ -83,6 +84,8 @@ typedef struct yw_ipc_ctx
   uint8 u8LastNotifyCandClear;
   char acLastNotifyCommit[64];
   uint32 u32CfgNotifyCnt;
+  uint8 u8LastNotifyHasAsrModel;
+  char acLastNotifyAsrModel[64];
   uint32 u32DictNotifyCnt;
   uint32 u32HotwordNotifyCnt;
   uint32 u32BulkHwIdx;
@@ -170,7 +173,23 @@ static int on_notify_cfg_cb(void *pvArg)
   yw_ipc_ctx_st *pstC = (yw_ipc_ctx_st *)dm_link_conn_user_get(pstM->u64ConnID);
   if (NULL != pstC)
   {
+    dm_tlv_rd_st stRd;
+    dm_tlv_item_st stIt;
     pstC->u32CfgNotifyCnt++;
+    pstC->u8LastNotifyHasAsrModel = 0u;
+    pstC->acLastNotifyAsrModel[0] = '\0';
+    dm_tlv_rd_init(&stRd, pstM->pu8Data, pstM->u32Len);
+    while (1 == dm_tlv_next(&stRd, &stIt))
+    {
+      if (YW_T_ASR_MODEL == stIt.u16Tag)
+      {
+        if (1 == dm_tlv_as_cstr(&stIt, pstC->acLastNotifyAsrModel,
+                                sizeof(pstC->acLastNotifyAsrModel)))
+        {
+          pstC->u8LastNotifyHasAsrModel = 1u;
+        }
+      }
+    }
   }
   return DM_SUCCESS;
 }
@@ -331,6 +350,8 @@ static void on_step_resp(const dm_link_resp_st *pstResp, void *pvUser)
   uint8 u8HasHwVer = 0u;
   uint64 u64StateSeq = 0u;
   uint32 u32WordItems = 0u;
+  char acAsrModel[64] = "";
+  uint8 u8HasAsrModel = 0u;
 
   dm_tlv_rd_init(&stRd, pstResp->pu8Data, pstResp->u32Len);
   while (1 == dm_tlv_next(&stRd, &stIt))
@@ -380,17 +401,26 @@ static void on_step_resp(const dm_link_resp_st *pstResp, void *pvUser)
     {
       u32WordItems++;
     }
+    else if (YW_T_ASR_MODEL == stIt.u16Tag)
+    {
+      if (1 == dm_tlv_as_cstr(&stIt, acAsrModel, sizeof(acAsrModel)))
+      {
+        u8HasAsrModel = 1u;
+      }
+    }
   }
 
   switch (pstC->u32Stage)
   {
   case 0u:
     t_check("ipc: SYNC_SNAPSHOT IME_SHELL",
-            (DM_SUCCESS == pstResp->i32Status) && ((uint8)YW_LANG_ZH == u8Lang) && !iPlainKeySeen);
+            (DM_SUCCESS == pstResp->i32Status) && ((uint8)YW_LANG_ZH == u8Lang) && !iPlainKeySeen &&
+                (1u == u8HasAsrModel) && ('\0' == acAsrModel[0]));
     break;
   case 1u:
     t_check("ipc: SYNC_SNAPSHOT TRAY_PANEL",
-            (DM_SUCCESS == pstResp->i32Status) && ((uint8)YW_LANG_ZH == u8Lang));
+            (DM_SUCCESS == pstResp->i32Status) && ((uint8)YW_LANG_ZH == u8Lang) &&
+                (1u == u8HasAsrModel) && ('\0' == acAsrModel[0]));
     break;
   case 2u:
   case 3u:
@@ -569,8 +599,75 @@ static void on_step_resp(const dm_link_resp_st *pstResp, void *pvUser)
                 (1u == pstC->u8LastNotifyCandClear) && (1u == pstC->u8LastNotifyShowCap));
     break;
   case 53u:
-    t_check("ipc: SET_LANG back to ZH before stress",
+    t_check("ipc: SET_LANG back to ZH before asr_model tests",
             (DM_SUCCESS == pstResp->i32Status) && ((uint8)YW_LANG_ZH == u8Lang));
+    break;
+  /* L1-B1-01 (YW-106): YW_SUBOP_SETTINGS_ASR_MODEL 归一化落盘 + 快照/全量/广播透传 + 非法拒收 */
+  case 54u:
+    t_check("L1-B1-01: SETTINGS_UPDATE ASR_MODEL alias 'Qwen3-ASR-0.6B-int8-yiwei' ok",
+            DM_SUCCESS == pstResp->i32Status);
+    break;
+  case 55u:
+  {
+    char acCfgPath[512];
+    yw_cfg_st stDiskCfg;
+    (void)snprintf(acCfgPath, sizeof(acCfgPath), "%s/config.json", pstC->pcWorkDir);
+    (void)yw_cfg_load(acCfgPath, pstC->pcWorkDir, &stDiskCfg);
+    t_check("L1-B1-01: GET_ALL + broadcast + config.json normalized to 'qwen3'",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasAsrModel) &&
+                (0 == strcmp(acAsrModel, "qwen3")) && (1u == pstC->u8LastNotifyHasAsrModel) &&
+                (0 == strcmp(pstC->acLastNotifyAsrModel, "qwen3")) &&
+                (0 == strcmp(stDiskCfg.acAsrModel, "qwen3")));
+    yw_cfg_wipe(&stDiskCfg);
+    break;
+  }
+  case 56u:
+    t_check("L1-B1-01: SYNC_SNAPSHOT carries YW_T_ASR_MODEL='qwen3'",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasAsrModel) &&
+                (0 == strcmp(acAsrModel, "qwen3")));
+    break;
+  case 57u:
+    t_check("L1-B1-01: SETTINGS_UPDATE ASR_MODEL alias 'SenseVoice-Small' ok",
+            DM_SUCCESS == pstResp->i32Status);
+    break;
+  case 58u:
+  {
+    char acCfgPath[512];
+    yw_cfg_st stDiskCfg;
+    (void)snprintf(acCfgPath, sizeof(acCfgPath), "%s/config.json", pstC->pcWorkDir);
+    (void)yw_cfg_load(acCfgPath, pstC->pcWorkDir, &stDiskCfg);
+    t_check("L1-B1-01: GET_ALL + broadcast + config.json normalized to 'sensevoice'",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasAsrModel) &&
+                (0 == strcmp(acAsrModel, "sensevoice")) && (1u == pstC->u8LastNotifyHasAsrModel) &&
+                (0 == strcmp(pstC->acLastNotifyAsrModel, "sensevoice")) &&
+                (0 == strcmp(stDiskCfg.acAsrModel, "sensevoice")));
+    yw_cfg_wipe(&stDiskCfg);
+    break;
+  }
+  case 59u:
+    t_check("L1-B1-01: SETTINGS_UPDATE ASR_MODEL 'AUTO' ok", DM_SUCCESS == pstResp->i32Status);
+    break;
+  case 60u:
+    t_check("L1-B1-01: GET_ALL + broadcast normalized 'AUTO' -> ''",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasAsrModel) &&
+                ('\0' == acAsrModel[0]) && (1u == pstC->u8LastNotifyHasAsrModel) &&
+                ('\0' == pstC->acLastNotifyAsrModel[0]));
+    break;
+  case 61u:
+    t_check("L1-B1-01: SETTINGS_UPDATE ASR_MODEL 'sensevoice' before empty reset ok",
+            DM_SUCCESS == pstResp->i32Status);
+    break;
+  case 62u:
+    t_check("L1-B1-01: SETTINGS_UPDATE ASR_MODEL '' ok", DM_SUCCESS == pstResp->i32Status);
+    break;
+  case 63u:
+    t_check("L1-B1-01: GET_ALL reflects '' after empty reset",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasAsrModel) &&
+                ('\0' == acAsrModel[0]));
+    break;
+  case 64u:
+    t_check("L1-B1-01: SETTINGS_UPDATE ASR_MODEL invalid value -> DM_INVALID",
+            DM_INVALID == pstResp->i32Status);
     break;
   default:
     break;
@@ -901,6 +998,54 @@ static void step_next(yw_ipc_ctx_st *pstC)
              on_step_resp, pstC);
     break;
   case 54u:
+    (void)dm_tlv_put_str(&stWr, YW_T_ASR_MODEL, "Qwen3-ASR-0.6B-int8-yiwei");
+    send_req(pstC->u64TrayConn, YW_OP_SETTINGS_UPDATE, YW_SUBOP_SETTINGS_ASR_MODEL, au8Buf,
+             (uint32)dm_tlv_wr_len(&stWr), on_step_resp, pstC);
+    break;
+  case 55u:
+    send_req(pstC->u64TrayConn, YW_OP_SETTINGS_GET_ALL, 0u, NULL, 0u, on_step_resp, pstC);
+    break;
+  case 56u:
+    (void)dm_tlv_put_u8(&stWr, YW_T_CLIENT_OS, YW_CLIENT_OS_MACOS);
+    (void)dm_tlv_put_u8(&stWr, YW_T_CLIENT_ROLE, YW_CLIENT_ROLE_TRAY_PANEL);
+    send_req(pstC->u64TrayConn, YW_OP_IME_SYNC_SNAPSHOT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 57u:
+    (void)dm_tlv_put_str(&stWr, YW_T_ASR_MODEL, "SenseVoice-Small");
+    send_req(pstC->u64TrayConn, YW_OP_SETTINGS_UPDATE, YW_SUBOP_SETTINGS_ASR_MODEL, au8Buf,
+             (uint32)dm_tlv_wr_len(&stWr), on_step_resp, pstC);
+    break;
+  case 58u:
+    send_req(pstC->u64TrayConn, YW_OP_SETTINGS_GET_ALL, 0u, NULL, 0u, on_step_resp, pstC);
+    break;
+  case 59u:
+    (void)dm_tlv_put_str(&stWr, YW_T_ASR_MODEL, "AUTO");
+    send_req(pstC->u64TrayConn, YW_OP_SETTINGS_UPDATE, YW_SUBOP_SETTINGS_ASR_MODEL, au8Buf,
+             (uint32)dm_tlv_wr_len(&stWr), on_step_resp, pstC);
+    break;
+  case 60u:
+    send_req(pstC->u64TrayConn, YW_OP_SETTINGS_GET_ALL, 0u, NULL, 0u, on_step_resp, pstC);
+    break;
+  case 61u:
+    (void)dm_tlv_put_str(&stWr, YW_T_ASR_MODEL, "sensevoice");
+    send_req(pstC->u64TrayConn, YW_OP_SETTINGS_UPDATE, YW_SUBOP_SETTINGS_ASR_MODEL, au8Buf,
+             (uint32)dm_tlv_wr_len(&stWr), on_step_resp, pstC);
+    break;
+  case 62u:
+    (void)dm_tlv_put_str(&stWr, YW_T_ASR_MODEL, "");
+    send_req(pstC->u64TrayConn, YW_OP_SETTINGS_UPDATE, YW_SUBOP_SETTINGS_ASR_MODEL, au8Buf,
+             (uint32)dm_tlv_wr_len(&stWr), on_step_resp, pstC);
+    break;
+  case 63u:
+    send_req(pstC->u64TrayConn, YW_OP_SETTINGS_GET_ALL, 0u, NULL, 0u, on_step_resp, pstC);
+    break;
+  case 64u:
+    (void)dm_tlv_put_str(&stWr, YW_T_ASR_MODEL, "unknown-bad-model");
+    send_req(pstC->u64TrayConn, YW_OP_SETTINGS_UPDATE, YW_SUBOP_SETTINGS_ASR_MODEL, au8Buf,
+             (uint32)dm_tlv_wr_len(&stWr), on_step_resp, pstC);
+    break;
+  case 65u:
     /* P1-3: 第 3 条客户端中途断连测试 */
     if (DM_CONN_ID_INVALID != pstC->u64DropConn)
     {
@@ -1008,6 +1153,7 @@ int main(int argc, char **argv)
   (void)snprintf(acIpcPath, sizeof(acIpcPath), "%s/yiwei_w1b.sock", pcWorkDir);
 #endif
   stCtx.pcIpcPath = acIpcPath;
+  stCtx.pcWorkDir = pcWorkDir;
   memset(&stOpt, 0, sizeof(stOpt));
   stOpt.pcDataDir = pcWorkDir;
   stOpt.pcIpcPath = acIpcPath;

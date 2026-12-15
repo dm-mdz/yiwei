@@ -44,6 +44,7 @@ GNOME_EXT_FILES = (
     "tray.js",
     "voicebar.js",
     "orb.js",
+    "toolboxMenu.js",
     "stylesheet.css",
 )
 ICON_FILES = (

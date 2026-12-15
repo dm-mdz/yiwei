@@ -89,6 +89,25 @@ static int yw_lnx_ctl__line_is_safe(dm_in const char *pcLine, dm_in size_t uLen)
   return 1;
 }
 
+static int yw_lnx_ctl__arg_is_safe(dm_in const char *pcArg, dm_in size_t uLen)
+{
+  size_t uI = 0u;
+
+  if ((NULL == pcArg) || (uLen >= YW_LNX_CTL_ARG_CAP))
+  {
+    return 0;
+  }
+  for (uI = 0u; uI < uLen; uI++)
+  {
+    unsigned char u8Ch = (unsigned char)pcArg[uI];
+    if ((u8Ch < 0x20u) || (0x7Fu == u8Ch))
+    {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static void yw_lnx_ctl__copy_utf8(dm_out char *pcDst, dm_in size_t uCap, dm_in const char *pcSrc,
                                   dm_in size_t uLen)
 {
@@ -141,6 +160,8 @@ static const yw_lnx_ctl_cmd_entry_st s_astCtlCmds[] = {
     {"voice-dismiss", 13u, YW_LNX_CTL_CMD_VOICE_DISMISS},
     {"restart", 7u, YW_LNX_CTL_CMD_RESTART},
     {"quit", 4u, YW_LNX_CTL_CMD_QUIT},
+    {"orb-toolbox-state", 17u, YW_LNX_CTL_CMD_ORB_TOOLBOX_STATE},
+    {"panel-remote-asr", 16u, YW_LNX_CTL_CMD_PANEL_REMOTE_ASR},
 };
 
 static yw_linux_ctl_cmd_et yw_lnx_ctl__match_simple(dm_in const char *pcLine, dm_in size_t uLen)
@@ -158,11 +179,71 @@ static yw_linux_ctl_cmd_et yw_lnx_ctl__match_simple(dm_in const char *pcLine, dm
   return YW_LNX_CTL_CMD_UNKNOWN;
 }
 
-static int yw_lnx_ctl__parse_line(dm_in const char *pcLine, dm_in size_t uLen,
-                                  dm_out yw_linux_ctl_req_st *pstReq)
+static int yw_lnx_ctl__parse_param_cmd(dm_in const char *pcLine, dm_in size_t uLen,
+                                       dm_out yw_linux_ctl_req_st *pstReq)
+{
+  if ((16u == uLen) && (0 == memcmp(pcLine, "set-voice-lang ", 15u)))
+  {
+    char cLang = pcLine[15];
+    if (('0' == cLang) || ('1' == cLang) || ('2' == cLang))
+    {
+      pstReq->eCmd = YW_LNX_CTL_CMD_SET_VOICE_LANG;
+      pstReq->acArg[0] = cLang;
+      pstReq->acArg[1] = '\0';
+      return YW_LNX_CTL_OK;
+    }
+    return YW_LNX_CTL_ERR_PROTO;
+  }
+  if ((13u == uLen) && (0 == memcmp(pcLine, "set-voice-mic", 13u)))
+  {
+    pstReq->eCmd = YW_LNX_CTL_CMD_SET_VOICE_MIC;
+    pstReq->acArg[0] = '\0';
+    return YW_LNX_CTL_OK;
+  }
+  if ((uLen >= 14u) && (0 == memcmp(pcLine, "set-voice-mic ", 14u)))
+  {
+    const char *pcArg = pcLine + 14u;
+    size_t uArgLen = uLen - 14u;
+    if (0 == yw_lnx_ctl__arg_is_safe(pcArg, uArgLen))
+    {
+      return YW_LNX_CTL_ERR_PROTO;
+    }
+    pstReq->eCmd = YW_LNX_CTL_CMD_SET_VOICE_MIC;
+    if (uArgLen > 0u)
+    {
+      memcpy(pstReq->acArg, pcArg, uArgLen);
+    }
+    pstReq->acArg[uArgLen] = '\0';
+    return YW_LNX_CTL_OK;
+  }
+  if ((uLen > 14u) && (0 == memcmp(pcLine, "set-asr-model ", 14u)))
+  {
+    const char *pcArg = pcLine + 14u;
+    size_t uArgLen = uLen - 14u;
+    if (((4u == uArgLen) && (0 == memcmp(pcArg, "auto", 4u))) ||
+        ((5u == uArgLen) && (0 == memcmp(pcArg, "qwen3", 5u))) ||
+        ((10u == uArgLen) && (0 == memcmp(pcArg, "sensevoice", 10u))) ||
+        ((6u == uArgLen) && (0 == memcmp(pcArg, "remote", 6u))))
+    {
+      pstReq->eCmd = YW_LNX_CTL_CMD_SET_ASR_MODEL;
+      memcpy(pstReq->acArg, pcArg, uArgLen);
+      pstReq->acArg[uArgLen] = '\0';
+      return YW_LNX_CTL_OK;
+    }
+    return YW_LNX_CTL_ERR_PROTO;
+  }
+  return YW_LNX_CTL_ERR_PROTO;
+}
+
+int yw_linux_ctl_parse_line(dm_in const char *pcLine, dm_in size_t uLen,
+                            dm_out yw_linux_ctl_req_st *pstReq)
 {
   yw_linux_ctl_cmd_et eSimple = YW_LNX_CTL_CMD_UNKNOWN;
 
+  if (NULL == pstReq)
+  {
+    return YW_LNX_CTL_ERR_ARG;
+  }
   memset(pstReq, 0, sizeof(*pstReq));
   if (0 == yw_lnx_ctl__line_is_safe(pcLine, uLen))
   {
@@ -172,6 +253,10 @@ static int yw_lnx_ctl__parse_line(dm_in const char *pcLine, dm_in size_t uLen,
   if (YW_LNX_CTL_CMD_UNKNOWN != eSimple)
   {
     pstReq->eCmd = eSimple;
+    return YW_LNX_CTL_OK;
+  }
+  if (YW_LNX_CTL_OK == yw_lnx_ctl__parse_param_cmd(pcLine, uLen, pstReq))
+  {
     return YW_LNX_CTL_OK;
   }
   if ((3u == uLen) && (0 == memcmp(pcLine, "ctx", 3u)))
@@ -361,7 +446,7 @@ static void yw_lnx_ctl__handle_client(dm_io yw_linux_ctl_srv_t *pstSrv, dm_in in
     return;
   }
   acReply[0] = '\0';
-  if (YW_LNX_CTL_OK != yw_lnx_ctl__parse_line(acLine, uLineLen, &stReq))
+  if (YW_LNX_CTL_OK != yw_linux_ctl_parse_line(acLine, uLineLen, &stReq))
   {
     (void)snprintf(acWire, sizeof(acWire), "ERR invalid\n");
   }
@@ -385,6 +470,7 @@ static void yw_lnx_ctl__handle_client(dm_io yw_linux_ctl_srv_t *pstSrv, dm_in in
       (void)snprintf(acWire, sizeof(acWire), "%s\n", acReply);
     }
   }
+  u64Deadline = yw_lnx_ctl__mono_ms() + (uint64_t)YW_LNX_CTL_CLIENT_IO_MS;
   (void)yw_lnx_ctl__write_timed(iClientFd, acWire, strlen(acWire), u64Deadline);
 }
 

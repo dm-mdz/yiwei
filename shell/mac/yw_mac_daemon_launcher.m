@@ -564,6 +564,7 @@ void yw_mac_reset_daemon_autolaunch_for_testing(void)
     _voiceEnabled = YES;
     _voiceFloatBtn = NO;
     _voiceMicDevice = @"";
+    _asrModel = @"";
     _voiceHotkey = yw_mac_hotkey_default();
     _idleMin = 5u;
     _modelDir = @"~/Library/Application Support/Yiwei/models";

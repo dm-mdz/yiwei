@@ -18,6 +18,7 @@
 #include "yw_tray_remote_asr.h"
 #include "yw_win_common.h"
 #include "yw_win_float_orb.h"
+#include "yw_win_menu.h"
 #include "yw_win_voice_bar.h"
 #include "yw_win_voice_coord.h"
 
@@ -3402,6 +3403,244 @@ static int test_yw090_shell_orb_fsm_contract(void)
   return 0;
 }
 
+/* L1-B3-01 (YW-106): Windows 快捷键格式化、原生分组小工具菜单真值表与远端无损开关 DPAPI 密文保真 */
+static int test_yw106_win_toolbox_menu_and_remote_toggle(void)
+{
+  /* 1. yw_win_menu_format_cap_hotkey 全格式转换与边界截断 */
+  {
+    wchar_t awHk[64];
+    wchar_t awTiny[5];
+
+    yw_win_menu_format_cap_hotkey(NULL, awHk, 64u);
+    YW_TEST_ASSERT(0 == wcscmp(awHk, L"Ctrl+Shift+A"));
+    yw_win_menu_format_cap_hotkey("", awHk, 64u);
+    YW_TEST_ASSERT(0 == wcscmp(awHk, L"Ctrl+Shift+A"));
+    yw_win_menu_format_cap_hotkey("   ", awHk, 64u);
+    YW_TEST_ASSERT(0 == wcscmp(awHk, L"Ctrl+Shift+A"));
+    yw_win_menu_format_cap_hotkey("shift+ctrl+a", awHk, 64u);
+    YW_TEST_ASSERT(0 == wcscmp(awHk, L"Ctrl+Shift+A"));
+    yw_win_menu_format_cap_hotkey("ctrl+alt+s", awHk, 64u);
+    YW_TEST_ASSERT(0 == wcscmp(awHk, L"Ctrl+Alt+S"));
+    yw_win_menu_format_cap_hotkey("ALT+SHIFT+f12", awHk, 64u);
+    YW_TEST_ASSERT(0 == wcscmp(awHk, L"Alt+Shift+F12"));
+    yw_win_menu_format_cap_hotkey("win+shift+s", awHk, 64u);
+    YW_TEST_ASSERT(0 == wcscmp(awHk, L"Shift+Win+S"));
+    yw_win_menu_format_cap_hotkey("  Ctrl + Shift + 1 ", awHk, 64u);
+    YW_TEST_ASSERT(0 == wcscmp(awHk, L"Ctrl+Shift+1"));
+    yw_win_menu_format_cap_hotkey("ctrl+space", awHk, 64u);
+    YW_TEST_ASSERT(0 == wcscmp(awHk, L"Ctrl+Space"));
+
+    yw_win_menu_format_cap_hotkey("shift+ctrl+a", awTiny, 1u);
+    YW_TEST_ASSERT(L'\0' == awTiny[0]);
+    yw_win_menu_format_cap_hotkey("shift+ctrl+a", awTiny, 5u);
+    YW_TEST_ASSERT(0 == wcscmp(awTiny, L"Ctrl"));
+  }
+
+  /* 2. yw_win_menu_build_toolbox：分组标题禁用、子菜单项数、未下载灰显与本地/远端互斥勾选 */
+  {
+    yw_win_toolbox_menu_state_st stTb;
+    HMENU hMenu = NULL;
+    HMENU hMicSub = NULL;
+    HMENU hModelSub = NULL;
+    HMENU hLangSub = NULL;
+    UINT uSt = 0u;
+    wchar_t awTxt[128];
+
+    YW_TEST_ASSERT(NULL == yw_win_menu_build_toolbox(NULL));
+
+    /* 2a. 本地 Qwen3 选中且就绪，SenseVoice 未下载，远端未配置，识别语种=仅中文，含离线旧麦 */
+    memset(&stTb, 0, sizeof(stTb));
+    (void)snprintf(stTb.acCapHotkey, sizeof(stTb.acCapHotkey), "shift+ctrl+a");
+    stTb.bCapEnabled = 1;
+    stTb.u8VoiceLang = YW_WIN_VOICE_LANG_ZH;
+    (void)snprintf(stTb.acMicDev, sizeof(stTb.acMicDev), "Old USB Mic");
+    stTb.stMics.u32Count = 2u;
+    (void)snprintf(stTb.stMics.astDevs[0].acName, sizeof(stTb.stMics.astDevs[0].acName),
+                   "Realtek Array");
+    stTb.stMics.astDevs[0].u8IsDefault = 1u;
+    (void)snprintf(stTb.stMics.astDevs[1].acName, sizeof(stTb.stMics.astDevs[1].acName),
+                   "USB Studio Mic");
+    stTb.eLocalPref = YW_SHELL_ASR_PREF_QWEN3;
+    stTb.bQwen3Ready = 1;
+    stTb.bSenseVoiceReady = 0;
+    stTb.bRemoteConfigured = 0;
+    stTb.bRemoteEnabled = 0;
+
+    hMenu = yw_win_menu_build_toolbox(&stTb);
+    YW_TEST_ASSERT(NULL != hMenu);
+    YW_TEST_ASSERT(7 == GetMenuItemCount(hMenu));
+
+    /* 顶层分组标题禁用校验 */
+    uSt = GetMenuState(hMenu, 0u, MF_BYPOSITION);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u != (uSt & MF_GRAYED)));
+    awTxt[0] = L'\0';
+    (void)GetMenuStringW(hMenu, 0u, awTxt, 128, MF_BYPOSITION);
+    YW_TEST_ASSERT(0 == wcscmp(awTxt, L"快捷工具"));
+
+    uSt = GetMenuState(hMenu, YW_WIN_IDM_TB_CAPTURE, MF_BYCOMMAND);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u == (uSt & MF_GRAYED)));
+    awTxt[0] = L'\0';
+    (void)GetMenuStringW(hMenu, YW_WIN_IDM_TB_CAPTURE, awTxt, 128, MF_BYCOMMAND);
+    YW_TEST_ASSERT(0 == wcscmp(awTxt, L"截图\tCtrl+Shift+A"));
+
+    uSt = GetMenuState(hMenu, 2u, MF_BYPOSITION);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u != (uSt & MF_SEPARATOR)));
+    uSt = GetMenuState(hMenu, 3u, MF_BYPOSITION);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u != (uSt & MF_GRAYED)));
+    awTxt[0] = L'\0';
+    (void)GetMenuStringW(hMenu, 3u, awTxt, 128, MF_BYPOSITION);
+    YW_TEST_ASSERT(0 == wcscmp(awTxt, L"语音设置"));
+
+    /* 输入麦克风子菜单：自动 + 2 在线 + 1 离线 = 4 项 */
+    hMicSub = GetSubMenu(hMenu, 4);
+    YW_TEST_ASSERT(NULL != hMicSub);
+    YW_TEST_ASSERT(4 == GetMenuItemCount(hMicSub));
+    uSt = GetMenuState(hMicSub, YW_WIN_IDM_TB_MIC_OFFLINE, MF_BYCOMMAND);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u != (uSt & MF_CHECKED)));
+
+    /* 语音模型子菜单：9 项（2 灰标题 + 3 本地 + 1 远端 + 1 管理 + 2 分隔线） */
+    hModelSub = GetSubMenu(hMenu, 5);
+    YW_TEST_ASSERT(NULL != hModelSub);
+    YW_TEST_ASSERT(9 == GetMenuItemCount(hModelSub));
+    uSt = GetMenuState(hModelSub, 0u, MF_BYPOSITION);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u != (uSt & MF_GRAYED)));
+    uSt = GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_AUTO, MF_BYCOMMAND);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u == (uSt & MF_CHECKED)) && (0u == (uSt & MF_GRAYED)));
+    uSt = GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_QWEN3, MF_BYCOMMAND);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u != (uSt & MF_CHECKED)) && (0u == (uSt & MF_GRAYED)));
+    awTxt[0] = L'\0';
+    (void)GetMenuStringW(hModelSub, YW_WIN_IDM_TB_MODEL_QWEN3, awTxt, 128, MF_BYCOMMAND);
+    YW_TEST_ASSERT(0 == wcscmp(awTxt, L"Qwen3-ASR（高精度）"));
+
+    uSt = GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_SENSEVOICE, MF_BYCOMMAND);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u == (uSt & MF_CHECKED)) && (0u != (uSt & MF_GRAYED)));
+    awTxt[0] = L'\0';
+    (void)GetMenuStringW(hModelSub, YW_WIN_IDM_TB_MODEL_SENSEVOICE, awTxt, 128, MF_BYCOMMAND);
+    YW_TEST_ASSERT(0 == wcscmp(awTxt, L"SenseVoice v2（未下载）"));
+
+    uSt = GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_REMOTE_CFG, MF_BYCOMMAND);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u == (uSt & MF_CHECKED)) && (0u == (uSt & MF_GRAYED)));
+    YW_TEST_ASSERT((UINT)-1 == GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_REMOTE, MF_BYCOMMAND));
+    uSt = GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_MANAGE, MF_BYCOMMAND);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u == (uSt & MF_GRAYED)));
+
+    /* 识别语种子菜单：3 项，仅中文勾选 */
+    hLangSub = GetSubMenu(hMenu, 6);
+    YW_TEST_ASSERT(NULL != hLangSub);
+    YW_TEST_ASSERT(3 == GetMenuItemCount(hLangSub));
+    YW_TEST_ASSERT(0u == (GetMenuState(hLangSub, YW_WIN_IDM_TB_LANG_AUTO, MF_BYCOMMAND) & MF_CHECKED));
+    YW_TEST_ASSERT(0u != (GetMenuState(hLangSub, YW_WIN_IDM_TB_LANG_ZH, MF_BYCOMMAND) & MF_CHECKED));
+    YW_TEST_ASSERT(0u == (GetMenuState(hLangSub, YW_WIN_IDM_TB_LANG_EN, MF_BYCOMMAND) & MF_CHECKED));
+    (void)DestroyMenu(hMenu);
+
+    /* 2b. 远端已配置且启用 -> 本地三项全部取消勾选，远端项唯一勾选 */
+    stTb.bSenseVoiceReady = 1;
+    stTb.bRemoteConfigured = 1;
+    stTb.bRemoteEnabled = 1;
+    (void)snprintf(stTb.acRemoteLabel, sizeof(stTb.acRemoteLabel), "局域网服务（Qwen3-ASR）");
+    hMenu = yw_win_menu_build_toolbox(&stTb);
+    YW_TEST_ASSERT(NULL != hMenu);
+    hModelSub = GetSubMenu(hMenu, 5);
+    YW_TEST_ASSERT(NULL != hModelSub);
+    YW_TEST_ASSERT(0u ==
+                   (GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_AUTO, MF_BYCOMMAND) & MF_CHECKED));
+    YW_TEST_ASSERT(0u ==
+                   (GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_QWEN3, MF_BYCOMMAND) & MF_CHECKED));
+    YW_TEST_ASSERT(0u == (GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_SENSEVOICE, MF_BYCOMMAND) &
+                          MF_CHECKED));
+    uSt = GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_REMOTE, MF_BYCOMMAND);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u != (uSt & MF_CHECKED)) && (0u == (uSt & MF_GRAYED)));
+    awTxt[0] = L'\0';
+    (void)GetMenuStringW(hModelSub, YW_WIN_IDM_TB_MODEL_REMOTE, awTxt, 128, MF_BYCOMMAND);
+    YW_TEST_ASSERT(0 == wcscmp(awTxt, L"局域网服务（Qwen3-ASR）"));
+    (void)DestroyMenu(hMenu);
+
+    /* 2c. 偏好 Qwen3 但 Qwen3 被删（未下载）且远端关闭 -> 勾选 + 灰显禁用 */
+    stTb.bQwen3Ready = 0;
+    stTb.bRemoteConfigured = 0;
+    stTb.bRemoteEnabled = 0;
+    hMenu = yw_win_menu_build_toolbox(&stTb);
+    YW_TEST_ASSERT(NULL != hMenu);
+    hModelSub = GetSubMenu(hMenu, 5);
+    YW_TEST_ASSERT(NULL != hModelSub);
+    uSt = GetMenuState(hModelSub, YW_WIN_IDM_TB_MODEL_QWEN3, MF_BYCOMMAND);
+    YW_TEST_ASSERT(((UINT)-1 != uSt) && (0u != (uSt & MF_CHECKED)) && (0u != (uSt & MF_GRAYED)));
+    (void)DestroyMenu(hMenu);
+  }
+
+  /* 3. yw_tray_remote_asr_set_enabled_file 翻转 bEnabled 时 dpapi: 密文 100% 字节保真 */
+  {
+    wchar_t awTmpDir[MAX_PATH] = {0};
+    wchar_t awTmpFile[MAX_PATH + 64] = {0};
+    wchar_t awMissFile[MAX_PATH + 64] = {0};
+    char acEnc[YW_REMOTE_ASR_KEY_ENC_MAX] = {0};
+    char acDec[YW_REMOTE_ASR_KEY_MAX] = {0};
+    yw_remote_asr_cfg_st stCfg;
+    yw_remote_asr_cfg_st stReload;
+
+    YW_TEST_ASSERT(GetTempPathW(MAX_PATH, awTmpDir) > 0u);
+    (void)_snwprintf(awTmpFile, sizeof(awTmpFile) / sizeof(awTmpFile[0]),
+                     L"%lsyiwei_test_rasr_yw106_%lu.json", awTmpDir,
+                     (unsigned long)GetCurrentProcessId());
+    awTmpFile[(sizeof(awTmpFile) / sizeof(awTmpFile[0])) - 1u] = L'\0';
+    (void)_snwprintf(awMissFile, sizeof(awMissFile) / sizeof(awMissFile[0]),
+                     L"%lsyiwei_test_rasr_yw106_miss_%lu.json", awTmpDir,
+                     (unsigned long)GetCurrentProcessId());
+    awMissFile[(sizeof(awMissFile) / sizeof(awMissFile[0])) - 1u] = L'\0';
+    (void)DeleteFileW(awMissFile);
+
+    /* 文件不存在：关闭幂等成功，启用失败 */
+    YW_TEST_ASSERT(1 == yw_tray_remote_asr_set_enabled_file(awMissFile, 0));
+    YW_TEST_ASSERT(0 == yw_tray_remote_asr_set_enabled_file(awMissFile, 1));
+
+    YW_TEST_ASSERT(1 == yw_tray_remote_asr_protect_key("sk-test-dummy-yw106", acEnc, sizeof(acEnc)));
+    YW_TEST_ASSERT(0 == strncmp(acEnc, "dpapi:", 6u));
+
+    yw_tray_remote_asr_cfg_defaults(&stCfg);
+    stCfg.bEnabled = 0;
+    (void)snprintf(stCfg.acEndpointUrl, sizeof(stCfg.acEndpointUrl),
+                   "https://api.openai.com/v1/audio/transcriptions");
+    (void)snprintf(stCfg.acModel, sizeof(stCfg.acModel), "whisper-large-v3-turbo");
+    (void)snprintf(stCfg.acPartialModel, sizeof(stCfg.acPartialModel), "sensevoice-small");
+    (void)snprintf(stCfg.acApiKeyEnc, sizeof(stCfg.acApiKeyEnc), "%s", acEnc);
+    stCfg.i32TimeoutMs = 12000;
+    stCfg.bFallbackLocal = 0;
+    YW_TEST_ASSERT(1 == yw_tray_remote_asr_save_file(awTmpFile, &stCfg));
+
+    /* 翻转 0 -> 1：所有字段与 dpapi: 密文逐字节保真 */
+    YW_TEST_ASSERT(1 == yw_tray_remote_asr_set_enabled_file(awTmpFile, 1));
+    YW_TEST_ASSERT(1 == yw_tray_remote_asr_load_file(awTmpFile, &stReload));
+    YW_TEST_ASSERT(1 == stReload.bEnabled);
+    YW_TEST_ASSERT(0 == strcmp(stReload.acApiKeyEnc, acEnc));
+    YW_TEST_ASSERT(0 == strcmp(stReload.acEndpointUrl, stCfg.acEndpointUrl));
+    YW_TEST_ASSERT(0 == strcmp(stReload.acModel, stCfg.acModel));
+    YW_TEST_ASSERT(0 == strcmp(stReload.acPartialModel, stCfg.acPartialModel));
+    YW_TEST_ASSERT(12000 == stReload.i32TimeoutMs);
+    YW_TEST_ASSERT(0 == stReload.bFallbackLocal);
+    YW_TEST_ASSERT(1 == yw_tray_remote_asr_unprotect_key(stReload.acApiKeyEnc, acDec, sizeof(acDec)));
+    YW_TEST_ASSERT(0 == strcmp(acDec, "sk-test-dummy-yw106"));
+
+    /* 翻转 1 -> 0 -> 0（幂等）：dpapi: 密文依旧 100% 字节保真 */
+    YW_TEST_ASSERT(1 == yw_tray_remote_asr_set_enabled_file(awTmpFile, 0));
+    YW_TEST_ASSERT(1 == yw_tray_remote_asr_set_enabled_file(awTmpFile, 0));
+    YW_TEST_ASSERT(1 == yw_tray_remote_asr_load_file(awTmpFile, &stReload));
+    YW_TEST_ASSERT(0 == stReload.bEnabled);
+    YW_TEST_ASSERT(0 == strcmp(stReload.acApiKeyEnc, acEnc));
+
+    /* 空 URL 文件禁止启用 */
+    yw_tray_remote_asr_cfg_defaults(&stCfg);
+    YW_TEST_ASSERT(1 == yw_tray_remote_asr_save_file(awTmpFile, &stCfg));
+    YW_TEST_ASSERT(0 == yw_tray_remote_asr_set_enabled_file(awTmpFile, 1));
+
+    (void)DeleteFileW(awTmpFile);
+    SecureZeroMemory(&stCfg, sizeof(stCfg));
+    SecureZeroMemory(&stReload, sizeof(stReload));
+    SecureZeroMemory(acEnc, sizeof(acEnc));
+    SecureZeroMemory(acDec, sizeof(acDec));
+  }
+  return 0;
+}
+
 int main(void)
 {
   if (0 != test_vk_mapping_and_hotkey_codec())
@@ -3550,6 +3789,10 @@ int main(void)
   {
     return 1;
   }
-  printf("PASS test_win_proto: all 36 suites (TC-L1-01..03 + TC-L1-10..14 + TSF/mod_resp/FAIL_OPEN/ShiftFSM/FKey/HotkeyRec/RemoteASR/YW032/YW046/YW039/YW040/YW036/YW043/YW047/YW051/YW052/YW038/YW044/YW053/YW065/YW066x3/YW068/YW069/YW075/YW077/Slice1/YW090) passed\n");
+  if (0 != test_yw106_win_toolbox_menu_and_remote_toggle())
+  {
+    return 1;
+  }
+  printf("PASS test_win_proto: all 37 suites (TC-L1-01..03 + TC-L1-10..14 + TSF/mod_resp/FAIL_OPEN/ShiftFSM/FKey/HotkeyRec/RemoteASR/YW032/YW046/YW039/YW040/YW036/YW043/YW047/YW051/YW052/YW038/YW044/YW053/YW065/YW066x3/YW068/YW069/YW075/YW077/Slice1/YW090/YW106) passed\n");
   return 0;
 }

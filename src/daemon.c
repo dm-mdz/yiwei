@@ -363,6 +363,11 @@ static void yw__daemon_on_cfg_changed(dm_in uint16 u16SubOp, dm_in const yw_cfg_
   {
     (void)yw_audio_cap_set_device(pstD->pstAudio, pstCfg->acVoiceMicDevice);
   }
+  else if ((YW_SUBOP_SETTINGS_ASR_MODEL == u16SubOp) && (NULL != pstD->pstAsr))
+  {
+    (void)yw_asr_svc_set_local_opt(pstD->pstAsr, pstCfg->acAsrModel, pstCfg->acAsrProvider,
+                                   (uint32)pstCfg->u16AsrThreads);
+  }
   return;
 }
 

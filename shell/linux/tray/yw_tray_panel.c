@@ -81,6 +81,7 @@ struct yw_tray_panel
   GtkWidget *pstEntryHw;
   GtkWidget *pstLblHwCount;
   GtkWidget *pstBoxHotwords;
+  GtkWidget *pstExpRem;
   GtkWidget *pstSwRemoteEn;
   GtkWidget *pstEntryRemUrl;
   GtkWidget *pstEntryRemModel;
@@ -1372,6 +1373,7 @@ static GtkWidget *yw_pan__build_tab1(dm_io yw_tray_panel_t *pstPan)
   gtk_box_append(GTK_BOX(pstRemWrap), pstPan->pstEntryRemKey);
   gtk_box_append(GTK_BOX(pstRemWrap), pstRemBtns);
   gtk_box_append(GTK_BOX(pstRemWrap), pstPan->pstLblRemStatus);
+  pstPan->pstExpRem = pstExpRem;
   gtk_expander_set_child(GTK_EXPANDER(pstExpRem), pstRemWrap);
   gtk_box_append(GTK_BOX(pstCardAdv), pstExpRem);
   gtk_box_append(GTK_BOX(pstBox), pstCardAdv);
@@ -1567,6 +1569,24 @@ void yw_tray_panel_show_tab(dm_io yw_tray_panel_t *pstPan, dm_in uint8_t u8Tab,
     yw_pan__rebuild_hotwords(pstPan);
   }
   gtk_window_present(GTK_WINDOW(pstPan->pstWin));
+}
+
+void yw_tray_panel_open_remote_asr(dm_io yw_tray_panel_t *pstPan)
+{
+  if ((NULL == pstPan) || (NULL == pstPan->pstWin))
+  {
+    return;
+  }
+  yw_tray_panel_show_tab(pstPan, YW_LNX_TAB_IME_VOICE, 0u);
+  yw_pan__load_initial_remote_and_gpu(pstPan);
+  if (NULL != pstPan->pstExpRem)
+  {
+    gtk_expander_set_expanded(GTK_EXPANDER(pstPan->pstExpRem), TRUE);
+  }
+  if (NULL != pstPan->pstEntryRemUrl)
+  {
+    (void)gtk_widget_grab_focus(pstPan->pstEntryRemUrl);
+  }
 }
 
 void yw_tray_panel_refresh(dm_io yw_tray_panel_t *pstPan,

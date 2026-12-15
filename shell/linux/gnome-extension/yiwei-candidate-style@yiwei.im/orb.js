@@ -11,6 +11,7 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {YiweiCtlClient, getYiweiDataDir} from './ctl.js';
+import {YiweiOrbToolboxMenu} from './toolboxMenu.js';
 
 // ==================== Geometry & Timing Constants (1:1 yw_shell_orb_fsm.h) ====================
 
@@ -59,7 +60,7 @@ const COL_SKILL_ICON = [0xF2 / 255, 0xF2 / 255, 0xF0 / 255];      // #F2F2F0
 const SKILL_TIPS = [
     '退格删字（长按连删 · 右键删词）',
     '撤销上一句',
-    '打开一苇设置面板',
+    '快捷小工具与语音设置',
     '回车发送 / 换行',
 ];
 
@@ -143,6 +144,17 @@ function drawMicVector(cr, cx, cy, boxSize, strokeW, rgb) {
     cr.restore();
 }
 
+function strokeRoundedRect(cr, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    cr.newPath();
+    cr.arc(x + w - rr, y + rr, rr, -Math.PI * 0.5, 0);
+    cr.arc(x + w - rr, y + h - rr, rr, 0, Math.PI * 0.5);
+    cr.arc(x + rr, y + h - rr, rr, Math.PI * 0.5, Math.PI);
+    cr.arc(x + rr, y + rr, rr, Math.PI, Math.PI * 1.5);
+    cr.closePath();
+    cr.stroke();
+}
+
 function drawSkillVector(cr, idx, cx, cy, rgb) {
     const boxSize = (idx === 2) ? 15.0 : 14.0;
     const s = boxSize / 24.0;
@@ -188,19 +200,17 @@ function drawSkillVector(cr, idx, cx, cy, rgb) {
         cr.lineTo(ox + 20.0 * s, oy + 20.0 * s);
         cr.stroke();
     } else if (idx === 2) {
-        // Panel / Mic switch 🎙
-        drawMicVector(cr, ox + 7.5 * s, oy + 11.5 * s, boxSize * 0.65, w * 0.9, rgb);
-        cr.setLineWidth(w * 0.9);
-        cr.newPath();
-        cr.moveTo(ox + 14.0 * s, oy + 7.0 * s);
-        cr.lineTo(ox + 21.0 * s, oy + 7.0 * s);
-        cr.moveTo(ox + 16.5 * s, oy + 4.5 * s);
-        cr.lineTo(ox + 14.0 * s, oy + 7.0 * s);
-        cr.moveTo(ox + 14.0 * s, oy + 16.0 * s);
-        cr.lineTo(ox + 21.0 * s, oy + 16.0 * s);
-        cr.moveTo(ox + 18.5 * s, oy + 18.5 * s);
-        cr.lineTo(ox + 21.0 * s, oy + 16.0 * s);
-        cr.stroke();
+        // Toolbox 2x2 rounded grid (top-right tile tilted +14 deg clockwise)
+        const gs = boxSize / 16.0;
+        cr.setLineWidth(1.45);
+        strokeRoundedRect(cr, ox + 2.2 * gs, oy + 2.2 * gs, 4.6 * gs, 4.6 * gs, 1.2 * gs);
+        strokeRoundedRect(cr, ox + 2.2 * gs, oy + 9.2 * gs, 4.6 * gs, 4.6 * gs, 1.2 * gs);
+        strokeRoundedRect(cr, ox + 9.2 * gs, oy + 9.2 * gs, 4.6 * gs, 4.6 * gs, 1.2 * gs);
+        cr.save();
+        cr.translate(ox + 11.8 * gs, oy + 4.2 * gs);
+        cr.rotate(14.0 * Math.PI / 180.0);
+        strokeRoundedRect(cr, -2.2 * gs, -2.2 * gs, 4.4 * gs, 4.4 * gs, 1.1 * gs);
+        cr.restore();
     } else {
         // Enter ↵
         cr.newPath();
@@ -277,6 +287,8 @@ export class YiweiFloatingOrb {
         this._skillCenters = [];
         this._tooltipActor = null;
         this._menuBox = null;
+        this._toolboxMenu = null;
+        this._toolboxReqSeq = 0;
 
         // Signals & monitors
         this._monitorsChangedId = 0;
@@ -327,6 +339,11 @@ export class YiweiFloatingOrb {
         this._detachStageCapture();
         this._detachMenuCapture();
         this._teardownFileMonitors();
+
+        if (this._toolboxMenu) {
+            this._toolboxMenu.destroy();
+            this._toolboxMenu = null;
+        }
 
         if (this._ownsCtl && this._ctl)
             this._ctl.destroy();
@@ -481,6 +498,21 @@ export class YiweiFloatingOrb {
         }));
         this._menuBox.hide();
         this._addChromeActor(this._menuBox, true);
+
+        // 5. Native grouped toolbox PopupMenu anchored to skill button 2
+        this._toolboxMenu = new YiweiOrbToolboxMenu({
+            ctl: this._ctl,
+            anchorActor: this._skillActors[2],
+            onBeforeCapture: () => {
+                if (this._ringOpen)
+                    this._collapse();
+            },
+            onOpenStateChanged: isOpen => {
+                if (isOpen)
+                    this._hideTooltip();
+                this._refreshAutoCollapse();
+            },
+        });
     }
 
     _makeMenuItem(labelText, onActivate) {
@@ -754,7 +786,8 @@ export class YiweiFloatingOrb {
     }
 
     _showTooltip(hit) {
-        if (!this._tooltipActor || !this._visible || this._dragging || this._menuVisible) {
+        if (!this._tooltipActor || !this._visible || this._dragging ||
+            this._menuVisible || this._toolboxMenu?.isOpen) {
             this._hideTooltip();
             return;
         }
@@ -929,7 +962,7 @@ export class YiweiFloatingOrb {
             return;
         if (!this._visible || !this._ringOpen ||
             this._voiceState === VST_REC || this._voiceState === VST_ASR ||
-            this._menuVisible) {
+            this._menuVisible || this._toolboxMenu?.isOpen) {
             if (!this._ringOpen || this._fsmTimerMode === TMR_AUTO_COLLAPSE || !this._visible)
                 this._clearFsmTimer();
             return;
@@ -963,6 +996,8 @@ export class YiweiFloatingOrb {
     }
 
     _collapse() {
+        this._toolboxReqSeq++;
+        this._toolboxMenu?.close(false);
         this._ringOpen = false;
         this._hoverTarget = HIT_NONE;
         this._clearFsmTimer();
@@ -1069,6 +1104,8 @@ export class YiweiFloatingOrb {
 
     _beginMainPress(sx, sy) {
         this._hideMenu();
+        this._toolboxReqSeq++;
+        this._toolboxMenu?.close(false);
         this._pressedTarget = HIT_MAIN;
         this._dragging = true;
         this._didDrag = false;
@@ -1111,6 +1148,8 @@ export class YiweiFloatingOrb {
 
     _beginDelPress(isRight) {
         this._hideMenu();
+        this._toolboxReqSeq++;
+        this._toolboxMenu?.close(false);
         this._hideTooltip();
         this._pressedTarget = 0;
         this._hoverTarget = 0;
@@ -1129,6 +1168,10 @@ export class YiweiFloatingOrb {
 
     _beginSkillPress(idx) {
         this._hideMenu();
+        if (idx !== 2) {
+            this._toolboxReqSeq++;
+            this._toolboxMenu?.close(false);
+        }
         this._hideTooltip();
         this._pressedTarget = idx;
         this._hoverTarget = idx;
@@ -1261,7 +1304,7 @@ export class YiweiFloatingOrb {
                 if (pressed === 1)
                     this._sendCtlCommand('orb-undo');
                 else if (pressed === 2)
-                    this._sendCtlCommand('panel');
+                    this._openToolboxMenu();
                 else if (pressed === 3)
                     this._sendCtlCommand('orb-enter');
             }
@@ -1452,6 +1495,8 @@ export class YiweiFloatingOrb {
         }
         this._visible = next;
         if (!this._visible) {
+            this._toolboxReqSeq++;
+            this._toolboxMenu?.close(false);
             this._cancelPointerInteraction();
             this._hideMenu();
             this._hideTooltip();
@@ -1475,7 +1520,58 @@ export class YiweiFloatingOrb {
         this._refreshAutoCollapse();
     }
 
-    // ==================== Shared Control Transport ====================
+    // ==================== Orb Toolbox PopupMenu & Control Transport ====================
+
+    _openToolboxMenu() {
+        if (this._destroyed || !this._toolboxMenu || !this._visible || !this._ringOpen)
+            return;
+        this._hideMenu();
+        this._hideTooltip();
+        if (this._toolboxMenu.isOpen) {
+            this._toolboxMenu.close(true);
+            return;
+        }
+
+        const reqSeq = ++this._toolboxReqSeq;
+        const fallbackState = {
+            cap_enabled: true,
+            cap_hotkey: 'ctrl+shift+a',
+            voice_lang: 0,
+            mic_dev: '',
+            mics: [],
+            asr_model: 'auto',
+            qwen3_ready: false,
+            sensevoice_ready: false,
+            remote_configured: false,
+            remote_enabled: false,
+            remote_label: '',
+        };
+        const openWithParsed = parsed => {
+            if (this._destroyed || reqSeq !== this._toolboxReqSeq ||
+                !this._visible || !this._ringOpen || !this._toolboxMenu)
+                return;
+            this._toolboxMenu.openWithState(parsed || fallbackState);
+        };
+
+        if (!this._ctl || typeof this._ctl.request !== 'function') {
+            openWithParsed(fallbackState);
+            return;
+        }
+
+        this._ctl.request('orb-toolbox-state', reply => {
+            let parsed = null;
+            if (typeof reply === 'string' && reply.startsWith('{')) {
+                try {
+                    const obj = JSON.parse(reply);
+                    if (obj && typeof obj === 'object')
+                        parsed = obj;
+                } catch (_e) {
+                    parsed = null;
+                }
+            }
+            openWithParsed(parsed);
+        });
+    }
 
     _sendCtlCommand(cmd) {
         if (!this._destroyed && this._ctl)

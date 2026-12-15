@@ -26,7 +26,8 @@ extern "C"
 #define YW_LNX_CTL_ERR_PROTO (-5)
 
 #define YW_LNX_CTL_LINE_MAX 512u
-#define YW_LNX_CTL_RESP_MAX 256u
+#define YW_LNX_CTL_RESP_MAX 4096u
+#define YW_LNX_CTL_ARG_CAP 128u
 #define YW_LNX_CTL_CTX_MAX 8u
 #define YW_LNX_CTL_CTX_TERM_CAP 32u
 #define YW_LNX_CTL_DEFAULT_TIMEOUT_MS 200u
@@ -54,7 +55,12 @@ typedef enum yw_linux_ctl_cmd
   YW_LNX_CTL_CMD_VOICE_COPY_DONE = 18,
   YW_LNX_CTL_CMD_VOICE_DISMISS = 19,
   YW_LNX_CTL_CMD_RESTART = 20,
-  YW_LNX_CTL_CMD_QUIT = 21
+  YW_LNX_CTL_CMD_QUIT = 21,
+  YW_LNX_CTL_CMD_ORB_TOOLBOX_STATE = 22,
+  YW_LNX_CTL_CMD_SET_VOICE_LANG = 23,
+  YW_LNX_CTL_CMD_SET_VOICE_MIC = 24,
+  YW_LNX_CTL_CMD_SET_ASR_MODEL = 25,
+  YW_LNX_CTL_CMD_PANEL_REMOTE_ASR = 26
 } yw_linux_ctl_cmd_et;
 
 typedef struct yw_linux_ctl_status
@@ -74,6 +80,7 @@ typedef struct yw_linux_ctl_req
   yw_linux_ctl_cmd_et eCmd;
   uint32_t u32TermCount;
   char aacTerms[YW_LNX_CTL_CTX_MAX][YW_LNX_CTL_CTX_TERM_CAP];
+  char acArg[YW_LNX_CTL_ARG_CAP];
 } yw_linux_ctl_req_st;
 
 typedef void (*yw_linux_ctl_handler_cb)(dm_io void *pvUser, dm_in const yw_linux_ctl_req_st *pstReq,
@@ -104,8 +111,12 @@ int yw_linux_ctl_send_cmd(dm_in const char *pcSockPath, dm_in const char *pcCmdL
 int yw_linux_ctl_push_ctx(dm_in const char *pcSockPath, dm_in const char *const *ppcTerms,
                           dm_in size_t uTermCnt, dm_in uint32_t u32TimeoutMs);
 
-/* 解析单命令词白名单（不含 ctx 参数；供 CLI 与服务端共用，未知返回 UNKNOWN） */
+/* 解析单命令词白名单（不含带参命令；供 CLI 与服务端共用，未知返回 UNKNOWN） */
 yw_linux_ctl_cmd_et yw_linux_ctl_parse_cmd_name(dm_in const char *pcName);
+
+/* 解析完整单行控制命令（含白名单校验、控制字符与换行注入拒止） */
+int yw_linux_ctl_parse_line(dm_in const char *pcLine, dm_in size_t uLen,
+                            dm_out yw_linux_ctl_req_st *pstReq);
 
 /* 格式化 status 单行响应（含 float_btn=<0|1>） */
 int yw_linux_ctl_format_status(dm_in const yw_linux_ctl_status_st *pstSt, dm_out char *pcOut,

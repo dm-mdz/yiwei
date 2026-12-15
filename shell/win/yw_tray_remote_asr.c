@@ -416,6 +416,71 @@ int yw_tray_remote_asr_get_summary(dm_out wchar_t *pwOut, dm_in size_t uCap)
   return s_stSummary.bEnabled;
 }
 
+int yw_tray_remote_asr_get_menu_info(dm_out int *pbConfiguredOut, dm_out int *pbEnabledOut,
+                                     dm_out char *pcLabelUtf8, dm_in size_t uLabelCap)
+{
+  yw_remote_asr_cfg_st stCfg;
+  char acScratch[96];
+  char *pcUse = ((NULL != pcLabelUtf8) && (uLabelCap > 0u)) ? pcLabelUtf8 : acScratch;
+  size_t uUseCap = ((NULL != pcLabelUtf8) && (uLabelCap > 0u)) ? uLabelCap : sizeof(acScratch);
+  int bConfigured = 0;
+  int bEnabled = 0;
+
+  if (NULL != pbConfiguredOut) *pbConfiguredOut = 0;
+  if (NULL != pbEnabledOut) *pbEnabledOut = 0;
+  if ((NULL != pcLabelUtf8) && (uLabelCap > 0u)) pcLabelUtf8[0] = '\0';
+  acScratch[0] = '\0';
+
+  if (0 != yw__rasr_load(&stCfg))
+  {
+    bConfigured = yw_shell_remote_asr_format_menu_label(&stCfg, NULL, pcUse, uUseCap);
+    bEnabled = ((0 != bConfigured) && (0 != stCfg.bEnabled)) ? 1 : 0;
+  }
+  if (NULL != pbConfiguredOut) *pbConfiguredOut = bConfigured;
+  if (NULL != pbEnabledOut) *pbEnabledOut = bEnabled;
+  SecureZeroMemory(&stCfg, sizeof(stCfg));
+  return bConfigured;
+}
+
+int yw_tray_remote_asr_set_enabled_file(dm_in const wchar_t *pwFile, dm_in int bEnabled)
+{
+  yw_remote_asr_cfg_st stCfg;
+  int bNorm = (0 != bEnabled) ? 1 : 0;
+  int bOk = 0;
+
+  if ((NULL == pwFile) || (L'\0' == pwFile[0])) return 0;
+  if (0 == yw_tray_remote_asr_load_file(pwFile, &stCfg))
+  {
+    SecureZeroMemory(&stCfg, sizeof(stCfg));
+    return (0 == bNorm) ? 1 : 0;
+  }
+  if ((0 != bNorm) && (0 == yw_shell_remote_asr_validate_url(stCfg.acEndpointUrl, NULL, 0u)))
+  {
+    SecureZeroMemory(&stCfg, sizeof(stCfg));
+    return 0;
+  }
+  if (((0 != stCfg.bEnabled) ? 1 : 0) == bNorm)
+  {
+    SecureZeroMemory(&stCfg, sizeof(stCfg));
+    return 1;
+  }
+  stCfg.bEnabled = bNorm;
+  bOk = yw_tray_remote_asr_save_file(pwFile, &stCfg);
+  SecureZeroMemory(&stCfg, sizeof(stCfg));
+  return bOk;
+}
+
+int yw_tray_remote_asr_set_enabled(dm_in int bEnabled)
+{
+  wchar_t awFile[MAX_PATH * 2];
+  int bOk = 0;
+
+  if (0 == yw__rasr_get_paths(NULL, 0u, awFile, MAX_PATH * 2u, NULL, 0u)) return 0;
+  bOk = yw_tray_remote_asr_set_enabled_file(awFile, bEnabled);
+  if (0 != bOk) yw_tray_remote_asr_refresh_summary();
+  return bOk;
+}
+
 /* ==================== WinHTTP 异步连通性探测（禁重定向 + 局域网直连） ==================== */
 
 static int yw__rasr_probe_once(dm_in HINTERNET hConn, dm_in int bHttps,

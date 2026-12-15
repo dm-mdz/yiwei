@@ -954,6 +954,265 @@ static void yw_test__sni_bus_name_and_hot_toggle_fsm(void)
   }
 }
 
+static void yw_test__write_nonempty_file(dm_in const char *pcPath)
+{
+  int iFd = open(pcPath, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+  if (iFd >= 0)
+  {
+    const char acStub[] = "yw";
+    ssize_t iWr = write(iFd, acStub, sizeof(acStub) - 1u);
+    YW_EXPECT(iWr == (ssize_t)(sizeof(acStub) - 1u), "write stub bytes");
+    (void)close(iFd);
+  }
+}
+
+static void yw_test__orb_toolbox_ctl_json_and_remote(void)
+{
+  yw_linux_ctl_req_st stReq;
+  char acLongMic[160];
+  char acDir[] = "/tmp/yw106_tb_XXXXXX";
+  char acModelDir[256];
+  char acQ3Dir[320];
+  char acQ3TokDir[360];
+  char acSvDir[320];
+  char acFile[400];
+  char acJson[YW_LNX_CTL_RESP_MAX];
+  char acRemPath[320];
+  char acErr[128];
+  const char *pcOrigXdg = getenv("XDG_DATA_HOME");
+  char acSavedXdg[512];
+  int bHadXdg = 0;
+
+  /* 1. 协议容量与 5 条新命令解析 + 换行/控制字符注入拒止 */
+  YW_EXPECT(4096u == YW_LNX_CTL_RESP_MAX, "YW_LNX_CTL_RESP_MAX must be 4096");
+  YW_EXPECT(YW_LNX_CTL_CMD_ORB_TOOLBOX_STATE == yw_linux_ctl_parse_cmd_name("orb-toolbox-state"),
+            "parse_cmd_name orb-toolbox-state");
+  YW_EXPECT(YW_LNX_CTL_CMD_PANEL_REMOTE_ASR == yw_linux_ctl_parse_cmd_name("panel-remote-asr"),
+            "parse_cmd_name panel-remote-asr");
+
+  YW_EXPECT((YW_LNX_CTL_OK == yw_linux_ctl_parse_line("orb-toolbox-state", 17u, &stReq)) &&
+                (YW_LNX_CTL_CMD_ORB_TOOLBOX_STATE == stReq.eCmd),
+            "parse_line orb-toolbox-state");
+  YW_EXPECT((YW_LNX_CTL_OK == yw_linux_ctl_parse_line("panel-remote-asr", 16u, &stReq)) &&
+                (YW_LNX_CTL_CMD_PANEL_REMOTE_ASR == stReq.eCmd),
+            "parse_line panel-remote-asr");
+
+  YW_EXPECT((YW_LNX_CTL_OK == yw_linux_ctl_parse_line("set-voice-lang 0", 16u, &stReq)) &&
+                (YW_LNX_CTL_CMD_SET_VOICE_LANG == stReq.eCmd) && (0 == strcmp(stReq.acArg, "0")),
+            "parse_line set-voice-lang 0");
+  YW_EXPECT((YW_LNX_CTL_OK == yw_linux_ctl_parse_line("set-voice-lang 2", 16u, &stReq)) &&
+                (YW_LNX_CTL_CMD_SET_VOICE_LANG == stReq.eCmd) && (0 == strcmp(stReq.acArg, "2")),
+            "parse_line set-voice-lang 2");
+  YW_EXPECT(YW_LNX_CTL_OK != yw_linux_ctl_parse_line("set-voice-lang 3", 16u, &stReq),
+            "reject out-of-range voice lang 3");
+  YW_EXPECT(YW_LNX_CTL_OK != yw_linux_ctl_parse_line("set-voice-lang 1\nquit", 21u, &stReq),
+            "reject newline injection in set-voice-lang");
+
+  YW_EXPECT((YW_LNX_CTL_OK == yw_linux_ctl_parse_line("set-voice-mic", 13u, &stReq)) &&
+                (YW_LNX_CTL_CMD_SET_VOICE_MIC == stReq.eCmd) && ('\0' == stReq.acArg[0]),
+            "parse_line empty set-voice-mic (auto)");
+  YW_EXPECT((YW_LNX_CTL_OK ==
+             yw_linux_ctl_parse_line("set-voice-mic USB Condenser Mic", 31u, &stReq)) &&
+                (YW_LNX_CTL_CMD_SET_VOICE_MIC == stReq.eCmd) &&
+                (0 == strcmp(stReq.acArg, "USB Condenser Mic")),
+            "parse_line set-voice-mic with spaces");
+  YW_EXPECT(YW_LNX_CTL_OK != yw_linux_ctl_parse_line("set-voice-mic bad\nmic", 21u, &stReq),
+            "reject newline injection in set-voice-mic");
+  YW_EXPECT(YW_LNX_CTL_OK != yw_linux_ctl_parse_line("set-voice-mic bad\tmic", 21u, &stReq),
+            "reject tab control char in set-voice-mic");
+  memset(acLongMic, 'a', sizeof(acLongMic));
+  memcpy(acLongMic, "set-voice-mic ", 14u);
+  acLongMic[sizeof(acLongMic) - 1u] = '\0';
+  YW_EXPECT(YW_LNX_CTL_OK != yw_linux_ctl_parse_line(acLongMic, strlen(acLongMic), &stReq),
+            "reject overlong mic name >= 128 bytes");
+
+  YW_EXPECT((YW_LNX_CTL_OK == yw_linux_ctl_parse_line("set-asr-model auto", 18u, &stReq)) &&
+                (YW_LNX_CTL_CMD_SET_ASR_MODEL == stReq.eCmd) && (0 == strcmp(stReq.acArg, "auto")),
+            "parse_line set-asr-model auto");
+  YW_EXPECT((YW_LNX_CTL_OK == yw_linux_ctl_parse_line("set-asr-model qwen3", 19u, &stReq)) &&
+                (0 == strcmp(stReq.acArg, "qwen3")),
+            "parse_line set-asr-model qwen3");
+  YW_EXPECT((YW_LNX_CTL_OK == yw_linux_ctl_parse_line("set-asr-model sensevoice", 24u, &stReq)) &&
+                (0 == strcmp(stReq.acArg, "sensevoice")),
+            "parse_line set-asr-model sensevoice");
+  YW_EXPECT((YW_LNX_CTL_OK == yw_linux_ctl_parse_line("set-asr-model remote", 20u, &stReq)) &&
+                (0 == strcmp(stReq.acArg, "remote")),
+            "parse_line set-asr-model remote");
+  YW_EXPECT(YW_LNX_CTL_OK != yw_linux_ctl_parse_line("set-asr-model unknown", 21u, &stReq),
+            "reject unknown asr model token");
+  YW_EXPECT(YW_LNX_CTL_OK != yw_linux_ctl_parse_line("set-asr-model qwen3\r", 20u, &stReq),
+            "reject CR injection in set-asr-model");
+
+  /* 2. format_toolbox_json + 目录探针 + set_remote_asr_enabled 无损 0600 翻转 */
+  YW_EXPECT(NULL != mkdtemp(acDir), "mkdtemp for YW-106 toolbox test");
+  acSavedXdg[0] = '\0';
+  if (NULL != pcOrigXdg)
+  {
+    (void)snprintf(acSavedXdg, sizeof(acSavedXdg), "%s", pcOrigXdg);
+    bHadXdg = 1;
+  }
+  (void)setenv("XDG_DATA_HOME", acDir, 1);
+
+  (void)snprintf(acModelDir, sizeof(acModelDir), "%s/models", acDir);
+  (void)mkdir(acModelDir, 0700);
+  (void)snprintf(acFile, sizeof(acFile), "%s/yiwei", acDir);
+  (void)mkdir(acFile, 0700);
+
+  /* 未配置 asr_remote.json 时：启用返 NOT_CFG，关闭返 OK 且不建文件 */
+  YW_EXPECT(YW_TRAY_REM_ERR_NOT_CFG == yw_tray_p2_bridge_set_remote_asr_enabled(1u),
+            "enable remote without asr_remote.json returns NOT_CFG");
+  YW_EXPECT(YW_TRAY_REM_OK == yw_tray_p2_bridge_set_remote_asr_enabled(0u),
+            "disable remote without asr_remote.json is no-op OK");
+
+  {
+    yw_shell_p1_audio_dev_list_st stMics;
+    yw_tray_toolbox_state_in_st stIn;
+
+    memset(&stMics, 0, sizeof(stMics));
+    stMics.u32Count = 2u;
+    (void)snprintf(stMics.astDevs[0].acName, sizeof(stMics.astDevs[0].acName), "Built-in Mic");
+    stMics.astDevs[0].u8IsDefault = 1u;
+    (void)snprintf(stMics.astDevs[1].acName, sizeof(stMics.astDevs[1].acName), "USB \"Pro\"\\Mic");
+    stMics.astDevs[1].u8IsDefault = 0u;
+
+    memset(&stIn, 0, sizeof(stIn));
+    stIn.bCapEnabled = 1u;
+    stIn.u8VoiceLang = 1u;
+    stIn.pcCapHotkey = "shift+ctrl+a";
+    stIn.pcMicDev = "USB \"Pro\"\\Mic";
+    stIn.pcAsrModel = "";
+    stIn.pcModelDir = acModelDir;
+    stIn.pstMics = &stMics;
+
+    YW_EXPECT(0 == yw_tray_p2_bridge_format_toolbox_json(&stIn, acJson, sizeof(acJson)),
+              "format_toolbox_json succeeds with empty model dir");
+    YW_EXPECT(NULL == strchr(acJson, '\n'), "toolbox json is strictly single line");
+    YW_EXPECT(NULL != strstr(acJson, "\"cap_enabled\":true"), "json has cap_enabled");
+    YW_EXPECT(NULL != strstr(acJson, "\"cap_hotkey\":\"shift+ctrl+a\""), "json has cap_hotkey");
+    YW_EXPECT(NULL != strstr(acJson, "\"voice_lang\":1"), "json has voice_lang");
+    YW_EXPECT(NULL != strstr(acJson, "\"mic_dev\":\"USB \\\"Pro\\\"\\\\Mic\""),
+              "json escapes quotes and backslash in mic_dev");
+    YW_EXPECT(NULL != strstr(acJson, "\"name\":\"USB \\\"Pro\\\"\\\\Mic\",\"default\":false"),
+              "json escapes mic name in mics array");
+    YW_EXPECT(NULL != strstr(acJson, "\"asr_model\":\"auto\""), "json normalizes empty model to auto");
+    YW_EXPECT(NULL != strstr(acJson, "\"qwen3_ready\":false"), "qwen3_ready false when empty");
+    YW_EXPECT(NULL != strstr(acJson, "\"sensevoice_ready\":false"),
+              "sensevoice_ready false when empty");
+    YW_EXPECT(NULL != strstr(acJson, "\"remote_configured\":false"),
+              "remote_configured false when missing");
+
+    /* 写入完整模型文件 + 合法局域网 asr_remote.json */
+    (void)snprintf(acQ3Dir, sizeof(acQ3Dir), "%s/%s", acModelDir, YW_SHELL_MODEL_DIR_QWEN3);
+    (void)snprintf(acQ3TokDir, sizeof(acQ3TokDir), "%s/tokenizer", acQ3Dir);
+    (void)snprintf(acSvDir, sizeof(acSvDir), "%s/%s", acModelDir, YW_SHELL_MODEL_DIR_SENSEVOICE);
+    (void)mkdir(acQ3Dir, 0700);
+    (void)mkdir(acQ3TokDir, 0700);
+    (void)mkdir(acSvDir, 0700);
+    (void)snprintf(acFile, sizeof(acFile), "%s/conv_frontend.onnx", acQ3Dir);
+    yw_test__write_nonempty_file(acFile);
+    (void)snprintf(acFile, sizeof(acFile), "%s/encoder.int8.onnx", acQ3Dir);
+    yw_test__write_nonempty_file(acFile);
+    (void)snprintf(acFile, sizeof(acFile), "%s/decoder.int8.onnx", acQ3Dir);
+    yw_test__write_nonempty_file(acFile);
+    (void)snprintf(acFile, sizeof(acFile), "%s/vocab.json", acQ3TokDir);
+    yw_test__write_nonempty_file(acFile);
+    (void)snprintf(acFile, sizeof(acFile), "%s/tokens.txt", acSvDir);
+    yw_test__write_nonempty_file(acFile);
+    (void)snprintf(acFile, sizeof(acFile), "%s/model.int8.onnx", acSvDir);
+    yw_test__write_nonempty_file(acFile);
+
+    {
+      yw_shell_remote_asr_cfg_st stRem;
+      yw_shell_remote_asr_cfg_st stReload;
+      struct stat stRemStat;
+
+      yw_shell_remote_asr_cfg_defaults(&stRem);
+      stRem.bEnabled = 0;
+      (void)snprintf(stRem.acEndpointUrl, sizeof(stRem.acEndpointUrl),
+                     "http://192.168.1.50:8765/v1/audio/transcriptions");
+      (void)snprintf(stRem.acModel, sizeof(stRem.acModel), "Qwen3-ASR");
+      (void)snprintf(stRem.acPartialModel, sizeof(stRem.acPartialModel), "Qwen3-Fast");
+      stRem.i32TimeoutMs = 9500;
+      stRem.bFallbackLocal = 0;
+
+      (void)snprintf(acRemPath, sizeof(acRemPath), "%s/yiwei/asr_remote.json", acDir);
+      YW_EXPECT(DM_PLUG_OK == yw_linux_ipc_remote_asr_save_file(acRemPath, &stRem, acErr,
+                                                                sizeof(acErr)),
+                "save initial asr_remote.json");
+
+      stIn.pcAsrModel = "qwen3";
+      YW_EXPECT(0 == yw_tray_p2_bridge_format_toolbox_json(&stIn, acJson, sizeof(acJson)),
+                "format_toolbox_json succeeds with ready models & LAN remote");
+      YW_EXPECT(NULL != strstr(acJson, "\"asr_model\":\"qwen3\""), "json has asr_model qwen3");
+      YW_EXPECT(NULL != strstr(acJson, "\"qwen3_ready\":true"), "qwen3_ready true");
+      YW_EXPECT(NULL != strstr(acJson, "\"sensevoice_ready\":true"), "sensevoice_ready true");
+      YW_EXPECT(NULL != strstr(acJson, "\"remote_configured\":true"), "remote_configured true");
+      YW_EXPECT(NULL != strstr(acJson, "\"remote_enabled\":false"), "remote_enabled false");
+      YW_EXPECT(NULL != strstr(acJson, "\"remote_label\":\"局域网服务（Qwen3-ASR）\""),
+                "remote_label uses yw_shell_remote_asr_format_menu_label");
+
+      /* 翻转启用 -> 校验 0600 权限 + 全字段无损保留 */
+      YW_EXPECT(YW_TRAY_REM_OK == yw_tray_p2_bridge_set_remote_asr_enabled(1u),
+                "set_remote_asr_enabled(1) succeeds");
+      YW_EXPECT((0 == lstat(acRemPath, &stRemStat)) && (0600u == (stRemStat.st_mode & 0777u)),
+                "asr_remote.json retains 0600 mode after enable");
+      YW_EXPECT(DM_PLUG_OK == yw_linux_ipc_remote_asr_load_file(acRemPath, &stReload),
+                "reload asr_remote.json after enable");
+      YW_EXPECT((1 == stReload.bEnabled) &&
+                    (0 == strcmp(stReload.acEndpointUrl, stRem.acEndpointUrl)) &&
+                    (0 == strcmp(stReload.acModel, "Qwen3-ASR")) &&
+                    (0 == strcmp(stReload.acPartialModel, "Qwen3-Fast")) &&
+                    (9500 == stReload.i32TimeoutMs) && (0 == stReload.bFallbackLocal),
+                "enable preserves all remote ASR fields losslessly");
+
+      /* 翻转关闭 -> 校验 0600 权限 + 全字段无损保留 */
+      YW_EXPECT(YW_TRAY_REM_OK == yw_tray_p2_bridge_set_remote_asr_enabled(0u),
+                "set_remote_asr_enabled(0) succeeds");
+      YW_EXPECT((0 == lstat(acRemPath, &stRemStat)) && (0600u == (stRemStat.st_mode & 0777u)),
+                "asr_remote.json retains 0600 mode after disable");
+      YW_EXPECT(DM_PLUG_OK == yw_linux_ipc_remote_asr_load_file(acRemPath, &stReload),
+                "reload asr_remote.json after disable");
+      YW_EXPECT((0 == stReload.bEnabled) &&
+                    (0 == strcmp(stReload.acEndpointUrl, stRem.acEndpointUrl)) &&
+                    (0 == strcmp(stReload.acModel, "Qwen3-ASR")) &&
+                    (0 == strcmp(stReload.acPartialModel, "Qwen3-Fast")) &&
+                    (9500 == stReload.i32TimeoutMs) && (0 == stReload.bFallbackLocal),
+                "disable preserves all remote ASR fields losslessly");
+
+      (void)unlink(acRemPath);
+    }
+
+    (void)snprintf(acFile, sizeof(acFile), "%s/conv_frontend.onnx", acQ3Dir);
+    (void)unlink(acFile);
+    (void)snprintf(acFile, sizeof(acFile), "%s/encoder.int8.onnx", acQ3Dir);
+    (void)unlink(acFile);
+    (void)snprintf(acFile, sizeof(acFile), "%s/decoder.int8.onnx", acQ3Dir);
+    (void)unlink(acFile);
+    (void)snprintf(acFile, sizeof(acFile), "%s/vocab.json", acQ3TokDir);
+    (void)unlink(acFile);
+    (void)snprintf(acFile, sizeof(acFile), "%s/tokens.txt", acSvDir);
+    (void)unlink(acFile);
+    (void)snprintf(acFile, sizeof(acFile), "%s/model.int8.onnx", acSvDir);
+    (void)unlink(acFile);
+    (void)rmdir(acQ3TokDir);
+    (void)rmdir(acQ3Dir);
+    (void)rmdir(acSvDir);
+    (void)rmdir(acModelDir);
+    (void)snprintf(acFile, sizeof(acFile), "%s/yiwei", acDir);
+    (void)rmdir(acFile);
+  }
+
+  if (0 != bHadXdg)
+  {
+    (void)setenv("XDG_DATA_HOME", acSavedXdg, 1);
+  }
+  else
+  {
+    (void)unsetenv("XDG_DATA_HOME");
+  }
+  (void)rmdir(acDir);
+}
+
 int main(void)
 {
   yw_test__evdev_probe_and_perm();
@@ -966,12 +1225,13 @@ int main(void)
   yw_test__vbar_viewmodel_7_modes();
   yw_test__sni_gnome_ext_probe_and_orb_json();
   yw_test__sni_bus_name_and_hot_toggle_fsm();
+  yw_test__orb_toolbox_ctl_json_and_remote();
 
   if (0 != s_iFailCount)
   {
     (void)fprintf(stderr, "test_linux_tray: %d failures\n", s_iFailCount);
     return 1;
   }
-  (void)printf("test_linux_tray: ALL 10 TEST GROUPS PASSED\n");
+  (void)printf("test_linux_tray: ALL 11 TEST GROUPS PASSED\n");
   return 0;
 }

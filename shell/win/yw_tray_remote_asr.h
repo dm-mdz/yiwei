@@ -78,6 +78,13 @@ int yw_tray_remote_asr_save(dm_in const yw_remote_asr_cfg_st *pstCfg);
 void yw_tray_remote_asr_refresh_summary(void);
 int yw_tray_remote_asr_get_summary(dm_out wchar_t *pwOut, dm_in size_t uCap);
 
+/* YW-106 悬浮球菜单远端信息查询与无损开关（仅翻转 bEnabled，100% 保留 DPAPI 密文） */
+int yw_tray_remote_asr_get_menu_info(dm_out int *pbConfiguredOut, dm_out int *pbEnabledOut,
+                                     dm_out char *pcLabelUtf8, dm_in size_t uLabelCap);
+/* YW_TEST_HOOK */
+int yw_tray_remote_asr_set_enabled_file(dm_in const wchar_t *pwFile, dm_in int bEnabled);
+int yw_tray_remote_asr_set_enabled(dm_in int bEnabled);
+
 /* 独立配置弹窗控制（单例、非阻塞、ComCtl32 v6 + YaHei DPI + 深浅色） */
 void yw_tray_remote_asr_show_dialog(dm_in HINSTANCE hInst, dm_in HWND hwndOwner,
                                     dm_in yw_remote_asr_changed_fn pfOnChanged,

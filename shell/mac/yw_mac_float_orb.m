@@ -210,52 +210,42 @@ static void yw_draw_linear_undo(CGFloat cx, CGFloat cy, CGFloat boxSize, NSColor
   [shaft stroke];
 }
 
-static void yw_draw_linear_mic_switch(CGFloat cx, CGFloat cy, CGFloat boxSize, NSColor *color)
+static void yw_draw_linear_toolbox_grid(CGFloat cx, CGFloat cy, CGFloat boxSize, NSColor *color)
 {
-  CGFloat s = boxSize / 24.0;
-  CGFloat ox = cx - boxSize / 2.0;
-  CGFloat oy = cy - boxSize / 2.0;
+  CGFloat s = boxSize / 16.0;
+  CGFloat ox = cx - boxSize * 0.5;
+  CGFloat oy = cy - boxSize * 0.5;
   [color setStroke];
 
-  /* 左侧细线麦克风 */
-  NSBezierPath *cap = [NSBezierPath
-      bezierPathWithRoundedRect:NSMakeRect(ox + 5.5 * s, oy + 3.0 * s, 5.0 * s, 9.0 * s)
-                        xRadius:2.5 * s
-                        yRadius:2.5 * s];
-  cap.lineWidth = 1.5;
-  cap.lineCapStyle = NSLineCapStyleRound;
-  [cap stroke];
+  const CGFloat tiles[3][2] = {{2.2, 2.2}, {2.2, 9.2}, {9.2, 9.2}};
+  for (NSUInteger i = 0u; i < 3u; i++)
+  {
+    NSBezierPath *p = [NSBezierPath
+        bezierPathWithRoundedRect:NSMakeRect(ox + tiles[i][0] * s, oy + tiles[i][1] * s,
+                                             4.6 * s, 4.6 * s)
+                          xRadius:1.2 * s
+                          yRadius:1.2 * s];
+    p.lineWidth = 1.45;
+    p.lineCapStyle = NSLineCapStyleRound;
+    p.lineJoinStyle = NSLineJoinStyleRound;
+    [p stroke];
+  }
 
-  NSBezierPath *arc = [NSBezierPath bezierPath];
-  arc.lineWidth = 1.5;
-  arc.lineCapStyle = NSLineCapStyleRound;
-  [arc appendBezierPathWithArcWithCenter:yw_svg_pt(ox, oy, s, 8.0, 9.5)
-                                  radius:4.8 * s
-                              startAngle:0.0
-                                endAngle:180.0
-                               clockwise:NO];
-  [arc moveToPoint:yw_svg_pt(ox, oy, s, 8.0, 14.5)];
-  [arc lineToPoint:yw_svg_pt(ox, oy, s, 8.0, 18.5)];
-  [arc stroke];
-
-  /* 右侧双向切换箭头 ⇄ */
-  NSBezierPath *arrows = [NSBezierPath bezierPath];
-  arrows.lineWidth = 1.5;
-  arrows.lineCapStyle = NSLineCapStyleRound;
-  arrows.lineJoinStyle = NSLineJoinStyleRound;
-  /* 上左箭头 */
-  [arrows moveToPoint:yw_svg_pt(ox, oy, s, 16.5, 3.5)];
-  [arrows lineToPoint:yw_svg_pt(ox, oy, s, 13.5, 6.2)];
-  [arrows lineToPoint:yw_svg_pt(ox, oy, s, 16.5, 8.9)];
-  [arrows moveToPoint:yw_svg_pt(ox, oy, s, 13.5, 6.2)];
-  [arrows lineToPoint:yw_svg_pt(ox, oy, s, 20.5, 6.2)];
-  /* 下右箭头 */
-  [arrows moveToPoint:yw_svg_pt(ox, oy, s, 17.5, 13.2)];
-  [arrows lineToPoint:yw_svg_pt(ox, oy, s, 20.5, 16.0)];
-  [arrows lineToPoint:yw_svg_pt(ox, oy, s, 17.5, 18.8)];
-  [arrows moveToPoint:yw_svg_pt(ox, oy, s, 13.5, 16.0)];
-  [arrows lineToPoint:yw_svg_pt(ox, oy, s, 20.5, 16.0)];
-  [arrows stroke];
+  /* 右上格绕中心 (11.8, 4.2) 顺时针微倾 +14°（isFlipped=YES 下正角度为顺时针） */
+  [NSGraphicsContext saveGraphicsState];
+  NSAffineTransform *xf = [NSAffineTransform transform];
+  [xf translateXBy:(ox + 11.8 * s) yBy:(oy + 4.2 * s)];
+  [xf rotateByDegrees:14.0];
+  [xf concat];
+  NSBezierPath *topRight = [NSBezierPath
+      bezierPathWithRoundedRect:NSMakeRect(-2.2 * s, -2.2 * s, 4.4 * s, 4.4 * s)
+                        xRadius:1.1 * s
+                        yRadius:1.1 * s];
+  topRight.lineWidth = 1.45;
+  topRight.lineCapStyle = NSLineCapStyleRound;
+  topRight.lineJoinStyle = NSLineJoinStyleRound;
+  [topRight stroke];
+  [NSGraphicsContext restoreGraphicsState];
 }
 
 static void yw_draw_linear_enter(CGFloat cx, CGFloat cy, CGFloat boxSize, NSColor *color)
@@ -323,6 +313,7 @@ static void yw_draw_linear_enter(CGFloat cx, CGFloat cy, CGFloat boxSize, NSColo
     _voiceLang = YWMacVoiceLangAuto;
     _voiceMicDevice = @"";
     _autoCollapseIntervalSec = kYWOrbAutoCollapseSec;
+    _asrModel = @"";
   }
   return self;
 }
@@ -480,7 +471,7 @@ static void yw_draw_linear_enter(CGFloat cx, CGFloat cy, CGFloat boxSize, NSColo
   case YWMacFloatSkillUndo:
     return @"撤销 (⌘Z)";
   case YWMacFloatSkillMic:
-    return @"切换麦克风输入源";
+    return @"快捷小工具与语音设置";
   case YWMacFloatSkillEnter:
     return @"回车发送 / 换行";
   case YWMacFloatSkillMainOrb:
@@ -534,7 +525,7 @@ static void yw_draw_linear_enter(CGFloat cx, CGFloat cy, CGFloat boxSize, NSColo
       }
       else if (i == YWMacFloatSkillMic)
       {
-        yw_draw_linear_mic_switch(sc.x, sc.y, 15.0, iconCol);
+        yw_draw_linear_toolbox_grid(sc.x, sc.y, 15.0, iconCol);
       }
       else
       {
@@ -719,27 +710,140 @@ static void yw_draw_linear_enter(CGFloat cx, CGFloat cy, CGFloat boxSize, NSColo
   [self stopDeleteRepeatTimers];
 }
 
-/* ==================== 麦克风与右键菜单（复用 yw_mac_voice_menu） ==================== */
+/* ==================== 小工具分组菜单与右键菜单（复用 yw_mac_voice_menu） ==================== */
 
-- (void)showMicPopupAtPoint:(NSPoint)pt
+- (NSMenu *)buildToolboxMenu
 {
   __weak YWMacFloatOrbView *weakSelf = self;
-  NSMenu *menu = yw_mac_voice_menu_build_mic_menu(
-      _voiceMicDevice, _onFetchAudioDevices, ^(NSString *dev) {
-        YWMacFloatOrbView *s = weakSelf;
-        if (s == nil)
-        {
-          return;
-        }
-        s->_voiceMicDevice = [dev copy];
-        if (s->_onSelectMicDevice != nil)
-        {
-          s->_onSelectMicDevice(dev);
-        }
-      });
+  YWMacToolboxMenuConfig *cfg = [[YWMacToolboxMenuConfig alloc] init];
+  cfg.voiceLang = _voiceLang;
+  cfg.voiceMicDevice = _voiceMicDevice;
+  cfg.asrModel = _asrModel;
+  cfg.modelDir = _modelDir;
+  cfg.capHotkeyRaw = yw_mac_read_capture_hotkey_raw();
+  cfg.onTriggerCapture = ^{
+    YWMacFloatOrbView *s = weakSelf;
+    if (s == nil)
+    {
+      return;
+    }
+    if (s->_ringOpen && s->_onToggleRing != nil)
+    {
+      s->_onToggleRing(NO);
+    }
+    if (s->_onTriggerCapture != nil)
+    {
+      s->_onTriggerCapture();
+    }
+  };
+  cfg.onFetchAudioDevices = _onFetchAudioDevices;
+  cfg.onSelectMicDevice = ^(NSString *dev) {
+    YWMacFloatOrbView *s = weakSelf;
+    if (s == nil)
+    {
+      return;
+    }
+    s->_voiceMicDevice = [dev copy];
+    if (s->_onSelectMicDevice != nil)
+    {
+      s->_onSelectMicDevice(dev);
+    }
+  };
+  cfg.onSelectLocalAsrModel = ^(NSString *modelToken) {
+    YWMacFloatOrbView *s = weakSelf;
+    if (s == nil)
+    {
+      return;
+    }
+    s->_asrModel = [modelToken copy] ?: @"";
+    if (s->_onSelectLocalAsrModel != nil)
+    {
+      s->_onSelectLocalAsrModel(s->_asrModel);
+    }
+  };
+  cfg.onSelectRemoteAsr = ^{
+    YWMacFloatOrbView *s = weakSelf;
+    if (s != nil && s->_onSelectRemoteAsr != nil)
+    {
+      s->_onSelectRemoteAsr();
+    }
+  };
+  cfg.onOpenRemoteAsrConfig = ^{
+    YWMacFloatOrbView *s = weakSelf;
+    if (s != nil && s->_onOpenRemoteAsrConfig != nil)
+    {
+      s->_onOpenRemoteAsrConfig();
+    }
+  };
+  cfg.onOpenSettings = ^{
+    YWMacFloatOrbView *s = weakSelf;
+    if (s != nil && s->_onOpenSettings != nil)
+    {
+      s->_onOpenSettings();
+    }
+  };
+  cfg.onSelectVoiceLang = ^(YWMacVoiceLang lang) {
+    YWMacFloatOrbView *s = weakSelf;
+    if (s == nil)
+    {
+      return;
+    }
+    s->_voiceLang = lang;
+    if (s->_onSelectVoiceLang != nil)
+    {
+      s->_onSelectVoiceLang(lang);
+    }
+  };
+  return yw_mac_voice_menu_build_toolbox_menu(cfg);
+}
+
+- (NSMenu *)buildToolboxMenuForTesting
+{
+  return [self buildToolboxMenu];
+}
+
+- (void)showToolboxPopupAtPoint:(NSPoint)pt
+{
+  NSMenu *menu = [self buildToolboxMenu];
+  [menu update];
+  NSSize menuSize = menu.size;
+  CGFloat menuW = (menuSize.width > 40.0) ? menuSize.width : 210.0;
+  CGFloat menuH = (menuSize.height > 40.0) ? menuSize.height : 170.0;
+  CGFloat gap = 8.0;
+  NSPoint popLoc = NSMakePoint(pt.x - menuW / 2.0, pt.y - kYWSkillDia / 2.0 - gap - menuH);
+
+  if (self.window != nil)
+  {
+    NSScreen *scr = self.window.screen ?: [NSScreen mainScreen];
+    if (scr != nil)
+    {
+      NSRect vis = scr.visibleFrame;
+      NSPoint skillTopLocal = NSMakePoint(pt.x, pt.y - kYWSkillDia / 2.0 - gap);
+      NSPoint skillTopScr =
+          [self.window convertPointToScreen:[self convertPoint:skillTopLocal toView:nil]];
+      CGFloat availAbove = NSMaxY(vis) - skillTopScr.y;
+      if (availAbove < menuH + gap)
+      {
+        /* 悬浮球贴近屏幕上沿时回落到主球正下方，同样绝不遮挡悬浮球与技能环 */
+        NSPoint mc = [self mainOrbCenter];
+        popLoc.y = mc.y + self.mainOrbDiameter / 2.0 + 10.0;
+      }
+      NSPoint leftScr =
+          [self.window convertPointToScreen:[self convertPoint:popLoc toView:nil]];
+      if (leftScr.x < NSMinX(vis) + 6.0)
+      {
+        popLoc.x += (NSMinX(vis) + 6.0 - leftScr.x);
+      }
+      else if (leftScr.x + menuW > NSMaxX(vis) - 6.0)
+      {
+        popLoc.x -= ((leftScr.x + menuW) - (NSMaxX(vis) - 6.0));
+      }
+    }
+  }
+
   yw_shell_orb_fsm_set_menu(&_fsm, 1);
   [self syncOrbTimer];
-  [menu popUpMenuPositioningItem:nil atLocation:pt inView:self];
+  [menu popUpMenuPositioningItem:nil atLocation:popLoc inView:self];
   yw_shell_orb_fsm_set_menu(&_fsm, 0);
   [self syncOrbTimer];
 }
@@ -861,7 +965,7 @@ static void yw_draw_linear_enter(CGFloat cx, CGFloat cy, CGFloat boxSize, NSColo
     }
     break;
   case YWMacFloatSkillMic:
-    [self showMicPopupAtPoint:[self centerForSkillIndex:YWMacFloatSkillMic]];
+    [self showToolboxPopupAtPoint:[self centerForSkillIndex:YWMacFloatSkillMic]];
     break;
   case YWMacFloatSkillEnter:
     if (_onSendReturn != nil)

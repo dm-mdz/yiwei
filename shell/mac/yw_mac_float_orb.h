@@ -25,8 +25,9 @@ typedef NS_ENUM(NSInteger, YWMacFloatSkill) {
   YWMacFloatSkillNone = -1,
   YWMacFloatSkillDelete = 0, /* 退格删字（左短点删1字 / 左长按>=0.32s连删 / 右键<0.12s删词 / 右键>=0.12s连删） */
   YWMacFloatSkillUndo = 1,   /* 撤回整理（恢复原语音） */
-  YWMacFloatSkillMic = 2,    /* 切换麦克风输入源 */
-  YWMacFloatSkillEnter = 3,  /* 回车发送 / 换行 */
+  YWMacFloatSkillMic = 2,      /* 兼容既有单测别名：快捷小工具与语音设置 */
+  YWMacFloatSkillToolbox = 2,  /* 快捷小工具与语音设置（四宫格图标 + 原生分组菜单） */
+  YWMacFloatSkillEnter = 3,    /* 回车发送 / 换行 */
   YWMacFloatSkillMainOrb = 99
 };
 
@@ -45,6 +46,8 @@ typedef NS_ENUM(NSInteger, YWOrbTimerMode) {
 @property(nonatomic, assign) CGFloat fanBaseAngleRad; /* 指向屏幕中心方向弧度（isFlipped 坐标系） */
 @property(nonatomic, assign) YWMacVoiceLang voiceLang;
 @property(nonatomic, copy) NSString *voiceMicDevice;
+@property(nonatomic, copy) NSString *asrModel;
+@property(nonatomic, copy, nullable) NSString *modelDir;
 @property(nonatomic, assign, readonly) CGFloat mainOrbDiameter;
 @property(nonatomic, assign, readonly) CGFloat skillRingRadius;
 @property(nonatomic, assign, readonly) CGFloat skillButtonDiameter;
@@ -64,6 +67,11 @@ typedef NS_ENUM(NSInteger, YWOrbTimerMode) {
 @property(nonatomic, copy, nullable) NSArray<YWMacAudioDevice *> * (^onFetchAudioDevices)(void);
 @property(nonatomic, copy, nullable) void (^onSelectMicDevice)(NSString *deviceName);
 @property(nonatomic, copy, nullable) void (^onSelectVoiceLang)(YWMacVoiceLang lang);
+@property(nonatomic, copy, nullable) void (^onTriggerCapture)(void);
+@property(nonatomic, copy, nullable) void (^onSelectLocalAsrModel)(NSString *modelToken);
+@property(nonatomic, copy, nullable) void (^onSelectRemoteAsr)(void);
+@property(nonatomic, copy, nullable) void (^onOpenRemoteAsrConfig)(void);
+@property(nonatomic, copy, nullable) void (^onOpenSettings)(void);
 @property(nonatomic, copy, nullable) void (^onDisableFloatingOrb)(void);
 @property(nonatomic, copy, nullable) void (^onDragDelta)(CGFloat dx, CGFloat dy);
 @property(nonatomic, copy, nullable) void (^onDragEnded)(void);
@@ -80,6 +88,9 @@ typedef NS_ENUM(NSInteger, YWOrbTimerMode) {
 - (void)simulateSkillClick:(YWMacFloatSkill)skill;
 - (void)stopDeleteRepeatTimers;
 - (void)refreshAutoCollapseTimer;
+
+/* YW_TEST_HOOK */
+- (NSMenu *)buildToolboxMenuForTesting;
 
 @end
 

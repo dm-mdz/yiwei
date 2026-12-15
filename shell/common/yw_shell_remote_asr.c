@@ -1357,3 +1357,166 @@ int yw_shell_remote_asr_format_json(dm_in const yw_shell_remote_asr_cfg_st *pstC
   }
   return bOk;
 }
+
+static size_t yw__srasr_utf8_step(dm_in const char *pcP)
+{
+  uint8 u8B = (uint8)pcP[0];
+
+  if (0u == u8B)
+  {
+    return 0u;
+  }
+  if (0u == (u8B & 0x80u))
+  {
+    return 1u;
+  }
+  if ((0xC0u == (u8B & 0xE0u)) && (0x80u == (((uint8)pcP[1]) & 0xC0u)))
+  {
+    return 2u;
+  }
+  if ((0xE0u == (u8B & 0xF0u)) && (0x80u == (((uint8)pcP[1]) & 0xC0u)) &&
+      (0x80u == (((uint8)pcP[2]) & 0xC0u)))
+  {
+    return 3u;
+  }
+  if ((0xF0u == (u8B & 0xF8u)) && (0x80u == (((uint8)pcP[1]) & 0xC0u)) &&
+      (0x80u == (((uint8)pcP[2]) & 0xC0u)) && (0x80u == (((uint8)pcP[3]) & 0xC0u)))
+  {
+    return 4u;
+  }
+  return 1u;
+}
+
+static void yw__srasr_copy_utf8_safe(dm_in const char *pcSrc, dm_out char *pcOut, dm_in size_t uCap)
+{
+  size_t uLen = 0u;
+
+  if ((NULL == pcOut) || (0u == uCap))
+  {
+    return;
+  }
+  pcOut[0] = '\0';
+  if ((NULL == pcSrc) || ('\0' == pcSrc[0]))
+  {
+    return;
+  }
+  uLen = strlen(pcSrc);
+  if (uLen >= uCap)
+  {
+    uLen = uCap - 1u;
+    while ((uLen > 0u) && (0x80u == (((uint8)pcSrc[uLen]) & 0xC0u)))
+    {
+      uLen--;
+    }
+  }
+  if (uLen > 0u)
+  {
+    memcpy(pcOut, pcSrc, uLen);
+  }
+  pcOut[uLen] = '\0';
+}
+
+static void yw__srasr_format_tag24(dm_in const char *pcTag, dm_out char *pcOut, dm_in size_t uCap)
+{
+  size_t uOff = 0u;
+  size_t uCut = 0u;
+  size_t uCp = 0u;
+  int bTrunc = 0;
+
+  if ((NULL == pcOut) || (0u == uCap))
+  {
+    return;
+  }
+  pcOut[0] = '\0';
+  if ((NULL == pcTag) || ('\0' == pcTag[0]))
+  {
+    return;
+  }
+  while ('\0' != pcTag[uOff])
+  {
+    size_t uStep = yw__srasr_utf8_step(pcTag + uOff);
+    if (0u == uStep)
+    {
+      break;
+    }
+    if (uCp < 24u)
+    {
+      uCut = uOff + uStep;
+    }
+    else
+    {
+      bTrunc = 1;
+      break;
+    }
+    uOff += uStep;
+    uCp++;
+  }
+  if (0 == bTrunc)
+  {
+    yw__srasr_copy_utf8_safe(pcTag, pcOut, uCap);
+    return;
+  }
+  if ((uCut + 4u) <= uCap)
+  {
+    memcpy(pcOut, pcTag, uCut);
+    memcpy(pcOut + uCut, "\xE2\x80\xA6", 3u);
+    pcOut[uCut + 3u] = '\0';
+    return;
+  }
+  yw__srasr_copy_utf8_safe(pcTag, pcOut, uCap);
+}
+
+int yw_shell_remote_asr_format_menu_label(dm_in const yw_shell_remote_asr_cfg_st *pstCfg,
+                                          dm_out int *pbIsLanOut, dm_out char *pcOut,
+                                          dm_in size_t uCap)
+{
+  yw_shell_remote_asr_origin_st stOrig;
+  char acModelClean[YW_SHELL_REMOTE_ASR_MODEL_MAX];
+  char acTag[128];
+  char acFull[256];
+  char *pcStart = NULL;
+  size_t uEnd = 0u;
+  int bIsLan = 0;
+
+  if (NULL != pbIsLanOut)
+  {
+    *pbIsLanOut = 0;
+  }
+  if ((NULL != pcOut) && (uCap > 0u))
+  {
+    pcOut[0] = '\0';
+  }
+  if ((NULL == pstCfg) || (NULL == pcOut) || (0u == uCap))
+  {
+    return 0;
+  }
+  memset(&stOrig, 0, sizeof(stOrig));
+  if (0 == yw_shell_remote_asr_parse_url(pstCfg->acEndpointUrl, &stOrig, NULL, 0u))
+  {
+    return 0;
+  }
+  bIsLan = yw__srasr_is_lan_host(stOrig.acHostLow, strlen(stOrig.acHostLow));
+  if (NULL != pbIsLanOut)
+  {
+    *pbIsLanOut = bIsLan;
+  }
+
+  yw_shell_remote_asr_sanitize_field(pstCfg->acModel, acModelClean, sizeof(acModelClean));
+  pcStart = acModelClean;
+  while ((' ' == *pcStart) || ('\t' == *pcStart))
+  {
+    pcStart++;
+  }
+  uEnd = strlen(pcStart);
+  while ((uEnd > 0u) && ((' ' == pcStart[uEnd - 1u]) || ('\t' == pcStart[uEnd - 1u])))
+  {
+    uEnd--;
+  }
+  pcStart[uEnd] = '\0';
+
+  yw__srasr_format_tag24(('\0' != pcStart[0]) ? pcStart : stOrig.acHostLow, acTag, sizeof(acTag));
+  (void)snprintf(acFull, sizeof(acFull), "%s%s）", (0 != bIsLan) ? "局域网服务（" : "云端服务（",
+                 acTag);
+  yw__srasr_copy_utf8_safe(acFull, pcOut, uCap);
+  return 1;
+}

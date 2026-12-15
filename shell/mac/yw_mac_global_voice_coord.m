@@ -12,8 +12,10 @@
 #import "yw_mac_float_orb.h"
 #import "yw_mac_input_controller_internal.h"
 #import "yw_mac_popover.h"
+#import "yw_mac_remote_asr.h"
 #import "yw_mac_voice_draft.h"
 #import "yw_mac_voice_inject.h"
+#import "yw_mac_voice_menu.h"
 #include "yw_shell_voice_fsm.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
@@ -87,6 +89,8 @@ static OSStatus yw_mac_global_voice_hk_cb(EventHandlerCallRef next, EventRef eve
   BOOL _voiceEnabled;
   BOOL _voiceFloatBtn;
   NSString *_voiceMicDevice;
+  NSString *_asrModel;
+  NSString *_modelDir;
   YWMacVoiceLang _voiceLang;
   yw_mac_hotkey_st _hotkey;
   BOOL _framelessActive;
@@ -127,6 +131,7 @@ static OSStatus yw_mac_global_voice_hk_cb(EventHandlerCallRef next, EventRef eve
   {
     _injector = [[YWMacVoiceInjector alloc] init];
     _voiceEnabled = YES;
+    _asrModel = @"";
     _voiceLang = YWMacVoiceLangAuto;
     _hotkey = yw_mac_hotkey_default();
     yw_shell_hotkey_st shk = yw_mac_to_shell_hotkey(_hotkey);
@@ -902,9 +907,65 @@ static OSStatus yw_mac_global_voice_hk_cb(EventHandlerCallRef next, EventRef eve
 
   /* 2. 独立桌面悬浮控台球（王者荣耀技能环风格）：球与胶囊彻底分体，0 新进程、0 焦点抢占 */
   [orb syncVoiceLang:_voiceLang micDevice:(_voiceMicDevice ?: @"")];
+  orb.orbView.asrModel = _asrModel ?: @"";
+  orb.orbView.modelDir = _modelDir;
   orb.orbView.onSelectVoiceLang = onSelectLang;
   orb.orbView.onFetchAudioDevices = fetchDevices;
   orb.orbView.onSelectMicDevice = onSelectMic;
+  orb.orbView.onTriggerCapture = ^{
+    [[YWMacFloatOrbWindow sharedWindow] setRingOpen:NO];
+    yw_mac_trigger_tools_capture_async(^(NSString *msg) {
+      [[YWMacVoiceWindow sharedWindow] showPillToast:msg caret:NSZeroRect durationSec:2.0];
+    });
+  };
+  orb.orbView.onSelectLocalAsrModel = ^(NSString *modelToken) {
+    YWMacGlobalVoiceCoordinator *s = weakSelf;
+    if (s == nil)
+    {
+      return;
+    }
+    NSString *tok = modelToken ?: @"";
+    (void)yw_mac_remote_asr_set_enabled(NO, NULL);
+    if ([s->_client updateAsrModel:tok])
+    {
+      s->_asrModel = [tok copy];
+      [s->_popover applyAsrModelFromMenu:tok];
+    }
+    else
+    {
+      [s->_popover applyAsrModelFromMenu:(s->_asrModel ?: @"")];
+    }
+  };
+  orb.orbView.onSelectRemoteAsr = ^{
+    YWMacGlobalVoiceCoordinator *s = weakSelf;
+    if (s == nil)
+    {
+      return;
+    }
+    NSString *err = nil;
+    if (yw_mac_remote_asr_set_enabled(YES, &err))
+    {
+      [s->_popover applyAsrModelFromMenu:(s->_asrModel ?: @"")];
+    }
+    else if (err.length > 0u)
+    {
+      [[YWMacVoiceWindow sharedWindow] showPillToast:err caret:NSZeroRect durationSec:2.0];
+    }
+  };
+  orb.orbView.onOpenRemoteAsrConfig = ^{
+    YWMacGlobalVoiceCoordinator *s = weakSelf;
+    if (s != nil)
+    {
+      [s->_popover showRemoteAsrPanel];
+    }
+  };
+  orb.orbView.onOpenSettings = ^{
+    YWMacGlobalVoiceCoordinator *s = weakSelf;
+    if (s != nil)
+    {
+      [s->_popover showSettingsWindow];
+    }
+  };
   orb.orbView.onToggleVoice = ^{
     YWMacGlobalVoiceCoordinator *s = weakSelf;
     if (s != nil)
@@ -959,6 +1020,8 @@ static OSStatus yw_mac_global_voice_hk_cb(EventHandlerCallRef next, EventRef eve
     _voiceEnabled = snapshot.voiceEnabled;
     _voiceFloatBtn = snapshot.voiceFloatBtn;
     _voiceMicDevice = [snapshot.voiceMicDevice copy] ?: @"";
+    _asrModel = [snapshot.asrModel copy] ?: @"";
+    _modelDir = [snapshot.modelDir copy];
     _voiceLang = snapshot.voiceLang;
     _hotkey = snapshot.voiceHotkey;
   }

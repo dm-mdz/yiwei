@@ -85,6 +85,7 @@ void yw_mac_set_default_model_dir_for_testing(NSString *_Nullable dir);
 - (void)applyVoiceEnabledFromMenu:(BOOL)enabled;
 - (void)applyVoiceLangFromMenu:(YWMacVoiceLang)lang;
 - (void)applyVoiceMicFromMenu:(NSString *)deviceName;
+- (void)applyAsrModelFromMenu:(NSString *)modelId;
 - (void)applyVoiceFloatBtnFromMenu:(BOOL)enabled;
 
 /* 语音热键录制器控制与事件入口（同时供本地事件监听与单测复用） */
