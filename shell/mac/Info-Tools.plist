@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh-Hans</string>
+    <key>CFBundleExecutable</key>
+    <string>YiweiTools</string>
+    <key>CFBundleIdentifier</key>
+    <string>org.yiwei.tools.YiweiTools</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>一苇工具</string>
+    <key>CFBundleDisplayName</key>
+    <string>一苇工具</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>CFBundleIconFile</key>
+    <string>Yiwei</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>一苇工具需要本地网络权限以在局域网内发现同组电脑、共享键鼠与传输文件。</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>一苇工具需要屏幕录制权限以在您主动触发时进行本地离线截图、长截屏与提取文字。</string>
+</dict>
+</plist>

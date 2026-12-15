@@ -1,0 +1,7 @@
+{
+  "uuid": "yiwei-candidate-style@yiwei.im",
+  "name": "Yiwei Candidate Style",
+  "description": "Applies Yiwei brand light/dark styling to GNOME Shell IBus candidate popup only when Yiwei input method is active.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "version": 1
+}

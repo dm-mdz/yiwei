@@ -1,0 +1,5 @@
+#include "yw_win_res.h"
+
+IDI_YW_TRAY_MAIN ICON "assets/yiwei_tray.ico"
+IDI_YW_TRAY_MONO_LIGHT ICON "assets/yiwei_tray_mono_light.ico"
+IDI_YW_TRAY_MONO_DARK ICON "assets/yiwei_tray_mono_dark.ico"

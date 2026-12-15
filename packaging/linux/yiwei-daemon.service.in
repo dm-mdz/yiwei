@@ -1,0 +1,13 @@
+[Unit]
+Description=Yiwei Chinese IME and Offline Voice Daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@YW_DAEMON_EXEC@@YW_DAEMON_ARGS@
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=graphical-session.target

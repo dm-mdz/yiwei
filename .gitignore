@@ -1,9 +1,41 @@
+# Build outputs
 build/
-target/
+*.o
+*.d
+*.a
+*.exe
+*.app/
+*.dmg
+*.dylib
+*.so
+*.dll
+
+# OS & Editor junk
 .DS_Store
-# 本机自己的设置（签名身份、工具链在哪），不进仓库
+Thumbs.db
+.vscode/ipch/
+*.swp
+*.swo
+.cache/
+compile_commands.json
+
+# Local runtime / logs / scratch
+*.log
+*.tmp
+
+# Local environment & signing secrets (never commit)
 local.env
-# tools/make_public.sh 导出的公开副本里的记号
-.yiwei-public
-# 雾凇拼音词库（GPL-3.0）不放进仓库，用 tools/get_dict.sh 下载
-third_party/rime-ice/
+.env
+.env.*
+*.cer
+*.pfx
+*.p12
+
+# External large SDKs, models, and private keys (never commit)
+public/third/sherpa-onnx/
+public/third/llama-cpp/
+*.onnx
+*.gguf
+*.pem
+*.key
+*.sk

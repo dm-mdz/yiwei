@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <name>org.yiwei.IBus.Yiwei</name>
+  <description>Yiwei Chinese IME Component</description>
+  <exec>@YW_IBUS_ENGINE_EXEC@ --ibus</exec>
+  <version>0.1.0</version>
+  <author>Yiwei Contributors</author>
+  <license>Apache-2.0</license>
+  <homepage>https://github.com/dm-mdz/yiwei</homepage>
+  <textdomain>yiwei</textdomain>
+  <engines>
+    <engine>
+      <name>yiwei</name>
+      <language>zh</language>
+      <license>Apache-2.0</license>
+      <author>Yiwei Contributors</author>
+      <icon>@YW_ICON_PATH@</icon>
+      <layout>default</layout>
+      <longname>一苇输入法</longname>
+      <description>一苇输入法（拼音与语音）</description>
+      <rank>80</rank>
+      <symbol>苇</symbol>
+    </engine>
+  </engines>
+</component>
