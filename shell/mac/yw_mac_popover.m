@@ -711,7 +711,13 @@ static BOOL yw_popover_is_allowed_single_mod(uint16_t kc)
   titleLbl.textColor = ink;
   [stack addArrangedSubview:titleLbl];
 
-  NSTextField *verLbl = [NSTextField labelWithString:@"版本 0.1.0 · Apache-2.0"];
+  NSString *appVer = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+  if (![appVer isKindOfClass:[NSString class]] || appVer.length == 0)
+  {
+    appVer = @"0.2.0";
+  }
+  NSTextField *verLbl =
+      [NSTextField labelWithString:[NSString stringWithFormat:@"版本 %@ · Apache-2.0", appVer]];
   verLbl.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightMedium];
   verLbl.textColor = ink2;
   [stack addArrangedSubview:verLbl];

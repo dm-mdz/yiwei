@@ -26,7 +26,10 @@ extern "C"
 {
 #endif
 
-#define YW_DAEMON_VERSION "0.1.0"
+#ifndef YW_VERSION_STR
+#define YW_VERSION_STR "0.2.0"
+#endif
+#define YW_DAEMON_VERSION YW_VERSION_STR
 #define YW_DAEMON_DRAIN_DEFAULT_MS 3000u
 
 /* 不透明守护进程实例句柄 */

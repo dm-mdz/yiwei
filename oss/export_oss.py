@@ -52,14 +52,18 @@ IGNORE_NAMES = frozenset((
     "llama-cpp",
     "local.env",
     ".env",
+    "yiwei_ext.dict.yaml",
 ))
 
 FORBIDDEN_EXPORT_EXTS = (
     ".pyc", ".pyo", ".o", ".a", ".exe",
-    ".onnx", ".gguf", ".pem", ".key", ".sk",
+    ".onnx", ".gguf", ".pt", ".pth", ".pkl", ".pickle", ".ckpt",
+    ".pem", ".key", ".sk", ".cer", ".pfx", ".p12",
+    ".jks", ".keystore", ".mobileprovision",
     ".dylib", ".so", ".dll", ".lib", ".pdb",
-    ".cer", ".pfx", ".p12", ".bin", ".dat",
-    ".dmg", ".msi", ".app", ".env",
+    ".bin", ".dat", ".env",
+    ".dmg", ".msi", ".app", ".pkg", ".deb", ".rpm",
+    ".zip", ".tgz", ".gz", ".7z",
 )
 
 

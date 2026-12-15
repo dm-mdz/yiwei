@@ -9,6 +9,7 @@
 
 #define DM_LOG_MOD "yiwei.rime"
 #include "yw_rime_svc.h"
+#include "../daemon.h"
 #include "../common/yw_str_util.h"
 #include "yw_cfg.h"
 #include "../proto/yw_err.h"
@@ -613,7 +614,7 @@ int yw_rime_svc_open(dm_in const yw_rime_opt_st *pstOpt, dm_out yw_rime_svc_t **
   stTraits.user_data_dir = pstSvc->acUserDir;
   stTraits.distribution_name = "Yiwei";
   stTraits.distribution_code_name = "yiwei";
-  stTraits.distribution_version = "0.1.0";
+  stTraits.distribution_version = YW_DAEMON_VERSION;
   stTraits.app_name = "rime.yiwei";
   stTraits.min_log_level = 2;
   stTraits.log_dir = "";

@@ -19,9 +19,15 @@ else()
 endif()
 
 if(_YW_WIN_STANDALONE)
-  project(YiweiWinShell VERSION 0.1.0 LANGUAGES C)
+  project(YiweiWinShell VERSION 0.2.0 LANGUAGES C)
   set(CMAKE_C_STANDARD 11)
   set(CMAKE_C_STANDARD_REQUIRED ON)
+  add_compile_definitions(
+    YW_VERSION_STR="${PROJECT_VERSION}"
+    YW_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    YW_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    YW_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+  )
 endif()
 
 get_filename_component(_YW_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
@@ -100,6 +106,65 @@ function(yw_win_apply_strict target_name)
 endfunction()
 
 # ---- 目标 1：Windows 10+ TSF COM DLL (yiwei_tsf.dll，纯 libc 0 线程薄壳) ----
+set(_YW_TSF_IPC_TARGET yw_shell_ipc)
+if(MSVC)
+  # yiwei_tsf.dll 会被注入记事本/Edge/AppContainer 等任意第三方进程，
+  # 必须全链路静态链接 CRT (/MT)，彻底脱离 VCRUNTIME140.dll 依赖。
+  set(_YW_TSF_DM_ROOT "${DM_ROOT}")
+  if(NOT _YW_TSF_DM_ROOT)
+    if(DEFINED ENV{DM_ROOT} AND NOT "$ENV{DM_ROOT}" STREQUAL "")
+      set(_YW_TSF_DM_ROOT "$ENV{DM_ROOT}")
+    else()
+      foreach(_yw_dm_name DM dm DM_simple)
+        get_filename_component(_yw_dm_probe "${_YW_REPO_ROOT}/../${_yw_dm_name}" ABSOLUTE)
+        if(EXISTS "${_yw_dm_probe}/public/plug/dm_plug/src/plug.c")
+          set(_YW_TSF_DM_ROOT "${_yw_dm_probe}")
+          break()
+        endif()
+      endforeach()
+    endif()
+  endif()
+  if(NOT _YW_TSF_DM_ROOT OR NOT EXISTS "${_YW_TSF_DM_ROOT}/public/plug/dm_plug/src/plug.c")
+    message(FATAL_ERROR "DM root not found for static-CRT yiwei_tsf build")
+  endif()
+
+  add_library(yiwei_tsf_dm_plug STATIC
+    "${_YW_TSF_DM_ROOT}/public/plug/dm_plug/src/plug.c"
+  )
+  target_include_directories(yiwei_tsf_dm_plug PUBLIC
+    "${_YW_TSF_DM_ROOT}/public/plug/dm_plug/include"
+    "${_YW_TSF_DM_ROOT}/public/core/dm/include"
+  )
+  set_target_properties(yiwei_tsf_dm_plug PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+  )
+
+  add_library(yiwei_tsf_ipc STATIC
+    "${_YW_COMMON_DIR}/yw_shell_ipc.c"
+    "${_YW_COMMON_DIR}/yw_shell_p1.c"
+    "${_YW_COMMON_DIR}/yw_shell_p2.c"
+    "${_YW_COMMON_DIR}/yw_shell_remote_asr.c"
+    "${_YW_COMMON_DIR}/yw_shell_voice_fsm.c"
+    "${_YW_COMMON_DIR}/yw_shell_voice_draft.c"
+    "${_YW_COMMON_DIR}/yw_shell_voice_text.c"
+    "${_YW_COMMON_DIR}/yw_shell_orb_fsm.c"
+  )
+  target_include_directories(yiwei_tsf_ipc PUBLIC
+    "${_YW_COMMON_DIR}"
+    "${_YW_PROTO_DIR}"
+  )
+  target_link_libraries(yiwei_tsf_ipc PUBLIC yiwei_tsf_dm_plug)
+  set_target_properties(yiwei_tsf_ipc PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+  )
+  yw_win_apply_strict(yiwei_tsf_ipc)
+  set(_YW_TSF_IPC_TARGET yiwei_tsf_ipc)
+endif()
+
 add_library(yiwei_tsf SHARED
   "${CMAKE_CURRENT_SOURCE_DIR}/yw_win_common.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/yw_win_gfx.c"
@@ -123,7 +188,7 @@ target_compile_definitions(yiwei_tsf PRIVATE
   COBJMACROS
 )
 target_link_libraries(yiwei_tsf PRIVATE
-  yw_shell_ipc
+  ${_YW_TSF_IPC_TARGET}
   kernel32
   user32
   gdi32
@@ -138,6 +203,11 @@ set_target_properties(yiwei_tsf PROPERTIES
   PREFIX ""
   OUTPUT_NAME "yiwei_tsf"
 )
+if(MSVC)
+  set_target_properties(yiwei_tsf PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+  )
+endif()
 if(MINGW)
   target_link_options(yiwei_tsf PRIVATE -Wl,--kill-at)
 endif()

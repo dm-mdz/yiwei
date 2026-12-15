@@ -5,7 +5,8 @@ set -euo pipefail
 # Yiwei Linux user-level installer (zero root by default).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+REPO_ROOT=""
+BUNDLE_MODE=0
 
 BUILD_DIR=""
 PREFIX="${HOME}/.local"
@@ -15,20 +16,26 @@ INSTALL_AUTOSTART=1
 REGISTER_GNOME_SOURCE=1
 INSTALL_GNOME_EXTENSION=1
 RESTART_DAEMON=1
+SKIP_LDD_CHECK=0
 GNOME_EXT_UUID="yiwei-candidate-style@yiwei.im"
 
 usage() {
   cat <<'EOF'
-Usage: install.sh --build-dir <dir> [options]
+Usage: install.sh [options]
+
+Modes:
+  Release tarball mode:  Run ./install.sh directly when bin/yiwei_d sits next to install.sh
+  Source build mode:     Pass --build-dir <dir> (or run inside repo with <repo>/build present)
 
 Options:
-  --build-dir <dir>         CMake build directory containing compiled binaries
+  --build-dir <dir>         CMake build directory containing compiled binaries (forces source mode)
   --prefix <dir>            Installation prefix (default: $HOME/.local)
   --config-dir <dir>        User config directory (default: ${XDG_CONFIG_HOME:-$HOME/.config})
   --no-autostart            Skip installing ~/.config/autostart/yiwei-tray.desktop
   --no-gnome-input-source   Skip adding ('ibus', 'yiwei') to GNOME input-sources
   --no-gnome-extension      Skip installing/enabling Yiwei GNOME Shell candidate style extension
   --no-restart              Skip restarting running yiwei_d after upgrading binaries
+  --skip-ldd-check          Skip post-install ldd runtime shared library check
   --system-ibus-xml         Also copy expanded yiwei.xml to /usr/share/ibus/component/ (requires privileges)
   -h, --help                Show this help message
 EOF
@@ -67,6 +74,10 @@ while [[ $# -gt 0 ]]; do
       RESTART_DAEMON=0
       shift
       ;;
+    --skip-ldd-check)
+      SKIP_LDD_CHECK=1
+      shift
+      ;;
     --system-ibus-xml)
       INSTALL_SYSTEM_IBUS_XML=1
       shift
@@ -83,19 +94,29 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "${BUILD_DIR}" ]]; then
-  if [[ -d "${REPO_ROOT}/build" ]]; then
-    BUILD_DIR="${REPO_ROOT}/build"
-  else
-    echo "error: --build-dir is required" >&2
+if [[ -z "${BUILD_DIR}" && -f "${SCRIPT_DIR}/bin/yiwei_d" ]]; then
+  BUNDLE_MODE=1
+else
+  BUNDLE_MODE=0
+  REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+  if [[ -z "${BUILD_DIR}" ]]; then
+    if [[ -d "${REPO_ROOT}/build" ]]; then
+      BUILD_DIR="${REPO_ROOT}/build"
+    else
+      echo "error: --build-dir is required (or run install.sh inside an extracted Yiwei release tarball)" >&2
+      exit 2
+    fi
+  fi
+  if [[ ! -d "${BUILD_DIR}" ]]; then
+    echo "error: build directory not found: ${BUILD_DIR}" >&2
     exit 2
   fi
+  BUILD_DIR="$(cd "${BUILD_DIR}" && pwd)"
 fi
 
 mkdir -p "${PREFIX}" "${CONFIG_DIR}"
 PREFIX="$(cd "${PREFIX}" && pwd)"
 CONFIG_DIR="$(cd "${CONFIG_DIR}" && pwd)"
-BUILD_DIR="$(cd "${BUILD_DIR}" && pwd)"
 
 find_bin() {
   local name="$1"
@@ -107,8 +128,43 @@ find_bin() {
       return 0
     fi
   done
-  echo "error: built binary '${name}' not found under ${BUILD_DIR}" >&2
+  if [[ "${BUNDLE_MODE}" -eq 1 ]]; then
+    echo "error: bundled binary '${name}' not found under ${SCRIPT_DIR}" >&2
+  else
+    echo "error: built binary '${name}' not found under ${BUILD_DIR}" >&2
+  fi
   return 1
+}
+
+resolve_template() {
+  local name="$1"
+  if [[ "${BUNDLE_MODE}" -eq 1 ]]; then
+    if [[ -f "${SCRIPT_DIR}/templates/${name}" ]]; then
+      printf '%s\n' "${SCRIPT_DIR}/templates/${name}"
+      return 0
+    elif [[ -f "${SCRIPT_DIR}/${name}" ]]; then
+      printf '%s\n' "${SCRIPT_DIR}/${name}"
+      return 0
+    fi
+  else
+    if [[ -f "${SCRIPT_DIR}/${name}" ]]; then
+      printf '%s\n' "${SCRIPT_DIR}/${name}"
+      return 0
+    elif [[ -f "${SCRIPT_DIR}/templates/${name}" ]]; then
+      printf '%s\n' "${SCRIPT_DIR}/templates/${name}"
+      return 0
+    fi
+  fi
+  echo "error: missing template '${name}' under ${SCRIPT_DIR}" >&2
+  return 1
+}
+
+is_elf_binary() {
+  local target="$1"
+  [[ -f "${target}" ]] || return 1
+  local magic
+  magic="$(LC_ALL=C od -An -tx1 -N4 "${target}" 2>/dev/null | tr -d ' \t\r\n' || true)"
+  [[ "${magic}" == "7f454c46" ]]
 }
 
 sed_escape() {
@@ -136,22 +192,52 @@ find_optional_bin() {
   return 0
 }
 
-BIN_DAEMON="$(find_bin yiwei_d "${BUILD_DIR}/src/yiwei_d" "${BUILD_DIR}/yiwei_d")"
-BIN_SHARE="$(find_bin yiwei_share_d "${BUILD_DIR}/src/yiwei_share_d" "${BUILD_DIR}/yiwei_share_d")"
-BIN_CAPTURE="$(find_optional_bin "${BUILD_DIR}/src/yiwei_capture" "${BUILD_DIR}/yiwei_capture")"
-BIN_TRAY="$(find_bin yiwei_tray "${BUILD_DIR}/shell/linux/tray/yiwei_tray" "${BUILD_DIR}/yiwei_tray")"
-BIN_CTL="$(find_bin yiwei-ctl "${BUILD_DIR}/shell/linux/yiwei-ctl" "${BUILD_DIR}/yiwei-ctl")"
-BIN_IBUS="$(find_bin ibus-engine-yiwei "${BUILD_DIR}/shell/linux/ibus/ibus-engine-yiwei" "${BUILD_DIR}/ibus-engine-yiwei")"
+if [[ "${BUNDLE_MODE}" -eq 1 ]]; then
+  INSTALL_MODE_LABEL="tarball 发行包 (${SCRIPT_DIR})"
+  BIN_DAEMON="$(find_bin yiwei_d "${SCRIPT_DIR}/bin/yiwei_d")"
+  BIN_SHARE="$(find_bin yiwei_share_d "${SCRIPT_DIR}/bin/yiwei_share_d")"
+  BIN_CAPTURE="$(find_optional_bin "${SCRIPT_DIR}/bin/yiwei_capture")"
+  BIN_TRAY="$(find_bin yiwei_tray "${SCRIPT_DIR}/bin/yiwei_tray")"
+  BIN_CTL="$(find_bin yiwei-ctl "${SCRIPT_DIR}/bin/yiwei-ctl")"
+  BIN_IBUS="$(find_bin ibus-engine-yiwei "${SCRIPT_DIR}/libexec/ibus-engine-yiwei" "${SCRIPT_DIR}/bin/ibus-engine-yiwei")"
+  ASSETS_DIR="${SCRIPT_DIR}/share/yiwei/icons"
+  RIME_SRC_DIR="${SCRIPT_DIR}/share/yiwei/rime"
+  GNOME_EXT_SRC_DIR="${SCRIPT_DIR}/share/gnome-shell/extensions/${GNOME_EXT_UUID}"
+  PRIVATE_LIB_SRC_DIR="${SCRIPT_DIR}/lib/yiwei"
+  PRIVATE_LIB_WHITELIST_ONLY=0
+else
+  INSTALL_MODE_LABEL="源码构建目录 (${BUILD_DIR})"
+  BIN_DAEMON="$(find_bin yiwei_d "${BUILD_DIR}/src/yiwei_d" "${BUILD_DIR}/yiwei_d")"
+  BIN_SHARE="$(find_bin yiwei_share_d "${BUILD_DIR}/src/yiwei_share_d" "${BUILD_DIR}/yiwei_share_d")"
+  BIN_CAPTURE="$(find_optional_bin "${BUILD_DIR}/src/yiwei_capture" "${BUILD_DIR}/yiwei_capture")"
+  BIN_TRAY="$(find_bin yiwei_tray "${BUILD_DIR}/shell/linux/tray/yiwei_tray" "${BUILD_DIR}/yiwei_tray")"
+  BIN_CTL="$(find_bin yiwei-ctl "${BUILD_DIR}/shell/linux/yiwei-ctl" "${BUILD_DIR}/yiwei-ctl")"
+  BIN_IBUS="$(find_bin ibus-engine-yiwei "${BUILD_DIR}/shell/linux/ibus/ibus-engine-yiwei" "${BUILD_DIR}/ibus-engine-yiwei")"
+  ASSETS_DIR="${REPO_ROOT}/shell/linux/assets"
+  RIME_SRC_DIR="${BUILD_DIR}/data/rime"
+  GNOME_EXT_SRC_DIR="${REPO_ROOT}/shell/linux/gnome-extension/${GNOME_EXT_UUID}"
+  PRIVATE_LIB_SRC_DIR=""
+  PRIVATE_LIB_WHITELIST_ONLY=0
+  if [[ -d "${BUILD_DIR}/lib/yiwei" ]]; then
+    PRIVATE_LIB_SRC_DIR="${BUILD_DIR}/lib/yiwei"
+  elif [[ -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
+    _CMAKE_SHERPA_ROOT="$(sed -n 's/^YW_SHERPA_ROOT:[^=]*=//p' "${BUILD_DIR}/CMakeCache.txt" | head -n 1 || true)"
+    if [[ -n "${_CMAKE_SHERPA_ROOT}" && -d "${_CMAKE_SHERPA_ROOT}/lib" ]]; then
+      PRIVATE_LIB_SRC_DIR="${_CMAKE_SHERPA_ROOT}/lib"
+      PRIVATE_LIB_WHITELIST_ONLY=1
+    fi
+  fi
+fi
 
 BIN_DIR="${PREFIX}/bin"
 LIBEXEC_DIR="${PREFIX}/libexec"
+LIB_YIWEI_DIR="${PREFIX}/lib/yiwei"
 ICON_HICOLOR_DIR="${PREFIX}/share/icons/hicolor/scalable/apps"
 SHARE_YIWEI_DIR="${PREFIX}/share/yiwei"
 SHARE_YIWEI_ICONS_DIR="${SHARE_YIWEI_DIR}/icons"
 SHARE_YIWEI_RIME_DIR="${SHARE_YIWEI_DIR}/rime"
 APPS_DIR="${PREFIX}/share/applications"
 IBUS_COMP_DIR="${PREFIX}/share/ibus/component"
-GNOME_EXT_SRC_DIR="${REPO_ROOT}/shell/linux/gnome-extension/${GNOME_EXT_UUID}"
 GNOME_EXT_DST_DIR="${PREFIX}/share/gnome-shell/extensions/${GNOME_EXT_UUID}"
 ENV_D_DIR="${CONFIG_DIR}/environment.d"
 AUTOSTART_DIR="${CONFIG_DIR}/autostart"
@@ -170,7 +256,7 @@ install -d -m 0755 \
 
 install_bin_if_changed "${BIN_DAEMON}" "${BIN_DIR}/yiwei_d"
 install_bin_if_changed "${BIN_SHARE}" "${BIN_DIR}/yiwei_share_d"
-CAPTURE_STATUS="未在构建目录发现 yiwei_capture（已跳过）"
+CAPTURE_STATUS="未发现 yiwei_capture（已跳过）"
 if [[ -n "${BIN_CAPTURE}" ]]; then
   install_bin_if_changed "${BIN_CAPTURE}" "${BIN_DIR}/yiwei_capture"
   CAPTURE_STATUS="${BIN_DIR}/yiwei_capture"
@@ -179,7 +265,40 @@ install_bin_if_changed "${BIN_TRAY}" "${BIN_DIR}/yiwei_tray"
 install_bin_if_changed "${BIN_CTL}" "${BIN_DIR}/yiwei-ctl"
 install_bin_if_changed "${BIN_IBUS}" "${LIBEXEC_DIR}/ibus-engine-yiwei"
 
-ASSETS_DIR="${REPO_ROOT}/shell/linux/assets"
+LIB_YIWEI_STATUS="未附带私有 SDK 动态库（已跳过）"
+if [[ -n "${PRIVATE_LIB_SRC_DIR}" && -d "${PRIVATE_LIB_SRC_DIR}" ]]; then
+  _LIB_COPIED=0
+  for _so_src in "${PRIVATE_LIB_SRC_DIR}"/*.so*; do
+    [[ -e "${_so_src}" || -L "${_so_src}" ]] || continue
+    _so_base="$(basename "${_so_src}")"
+    if [[ "${_so_base}" == libsherpa-onnx-cxx-api.so* ]]; then
+      continue
+    fi
+    if [[ "${PRIVATE_LIB_WHITELIST_ONLY}" -eq 1 ]]; then
+      case "${_so_base}" in
+        libsherpa-onnx-c-api.so|libsherpa-onnx-c-api.so.*|libonnxruntime.so|libonnxruntime.so.*|libonnxruntime_providers_shared.so|libonnxruntime_providers_shared.so.*)
+          ;;
+        *)
+          continue
+          ;;
+      esac
+    fi
+    if [[ "${_LIB_COPIED}" -eq 0 ]]; then
+      install -d -m 0755 "${LIB_YIWEI_DIR}"
+    fi
+    if [[ -L "${_so_src}" ]]; then
+      ln -sfn "$(readlink "${_so_src}")" "${LIB_YIWEI_DIR}/${_so_base}"
+      _LIB_COPIED=$((_LIB_COPIED + 1))
+    elif [[ -f "${_so_src}" ]]; then
+      install_bin_if_changed "${_so_src}" "${LIB_YIWEI_DIR}/${_so_base}"
+      _LIB_COPIED=$((_LIB_COPIED + 1))
+    fi
+  done
+  if [[ "${_LIB_COPIED}" -gt 0 ]]; then
+    LIB_YIWEI_STATUS="已安装 ${_LIB_COPIED} 个私有 SDK 库至 ${LIB_YIWEI_DIR}"
+  fi
+fi
+
 for svg in yiwei-tray-dark.svg yiwei-tray-light.svg yiwei-tray-symbolic.svg; do
   if [[ ! -f "${ASSETS_DIR}/${svg}" ]]; then
     echo "error: missing icon asset ${ASSETS_DIR}/${svg}" >&2
@@ -194,10 +313,28 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 DAEMON_ARGS=""
-if [[ -d "${BUILD_DIR}/data/rime" ]]; then
-  install -d -m 0755 "${SHARE_YIWEI_RIME_DIR}"
-  find "${BUILD_DIR}/data/rime" -maxdepth 1 -type f -exec install -m 0644 {} "${SHARE_YIWEI_RIME_DIR}/" \;
-  DAEMON_ARGS=" --rime-dir ${SHARE_YIWEI_RIME_DIR}"
+RIME_STATUS="未发现 Rime 词库目录（已跳过）"
+if [[ -d "${RIME_SRC_DIR}" ]]; then
+  _RIME_COPIED=0
+  for _rime_file in default.yaml yiwei.dict.yaml yiwei.schema.yaml; do
+    if [[ -f "${RIME_SRC_DIR}/${_rime_file}" ]]; then
+      if [[ "${_RIME_COPIED}" -eq 0 ]]; then
+        install -d -m 0755 "${SHARE_YIWEI_RIME_DIR}"
+      fi
+      install -m 0644 "${RIME_SRC_DIR}/${_rime_file}" "${SHARE_YIWEI_RIME_DIR}/${_rime_file}"
+      _RIME_COPIED=$((_RIME_COPIED + 1))
+    elif [[ "${BUNDLE_MODE}" -eq 1 ]]; then
+      echo "error: missing required Rime core file ${RIME_SRC_DIR}/${_rime_file}" >&2
+      exit 1
+    fi
+  done
+  if [[ "${_RIME_COPIED}" -gt 0 ]]; then
+    DAEMON_ARGS=" --rime-dir ${SHARE_YIWEI_RIME_DIR}"
+    RIME_STATUS="已安装 ${_RIME_COPIED}/3 份核心词库至 ${SHARE_YIWEI_RIME_DIR}"
+  fi
+elif [[ "${BUNDLE_MODE}" -eq 1 ]]; then
+  echo "error: missing Rime data directory ${RIME_SRC_DIR}" >&2
+  exit 1
 fi
 
 ABS_IBUS_EXEC="${LIBEXEC_DIR}/ibus-engine-yiwei"
@@ -211,18 +348,22 @@ ESC_DAEMON_EXEC="$(sed_escape "${ABS_DAEMON_EXEC}")"
 ESC_DAEMON_ARGS="$(sed_escape "${DAEMON_ARGS}")"
 ESC_ICON_PATH="$(sed_escape "${ABS_ICON_PATH}")"
 
+TPL_IBUS_XML="$(resolve_template yiwei.xml.in)"
+TPL_DESKTOP="$(resolve_template yiwei-tray.desktop.in)"
+TPL_SERVICE="$(resolve_template yiwei-daemon.service.in)"
+
 IBUS_XML_OUT="${IBUS_COMP_DIR}/yiwei.xml"
 sed \
   -e "s|@YW_IBUS_ENGINE_EXEC@|${ESC_IBUS_EXEC}|g" \
   -e "s|@YW_ICON_PATH@|${ESC_ICON_PATH}|g" \
-  "${SCRIPT_DIR}/yiwei.xml.in" > "${IBUS_XML_OUT}"
+  "${TPL_IBUS_XML}" > "${IBUS_XML_OUT}"
 chmod 0644 "${IBUS_XML_OUT}"
 
 DESKTOP_OUT="${APPS_DIR}/yiwei-tray.desktop"
 sed \
   -e "s|@YW_TRAY_EXEC@|${ESC_TRAY_EXEC}|g" \
   -e "s|@YW_ICON_PATH@|${ESC_ICON_PATH}|g" \
-  "${SCRIPT_DIR}/yiwei-tray.desktop.in" > "${DESKTOP_OUT}"
+  "${TPL_DESKTOP}" > "${DESKTOP_OUT}"
 chmod 0644 "${DESKTOP_OUT}"
 
 if [[ "${INSTALL_AUTOSTART}" -eq 1 ]]; then
@@ -240,7 +381,11 @@ if [[ "${INSTALL_GNOME_EXTENSION}" -eq 1 ]]; then
     fi
     install -m 0644 "${GNOME_EXT_SRC_DIR}/${ext_file}" "${GNOME_EXT_DST_DIR}/${ext_file}"
   done
-  install -m 0644 "${ASSETS_DIR}/yiwei-tray-symbolic.svg" "${GNOME_EXT_DST_DIR}/yiwei-tray-symbolic.svg"
+  if [[ -f "${GNOME_EXT_SRC_DIR}/yiwei-tray-symbolic.svg" ]]; then
+    install -m 0644 "${GNOME_EXT_SRC_DIR}/yiwei-tray-symbolic.svg" "${GNOME_EXT_DST_DIR}/yiwei-tray-symbolic.svg"
+  else
+    install -m 0644 "${ASSETS_DIR}/yiwei-tray-symbolic.svg" "${GNOME_EXT_DST_DIR}/yiwei-tray-symbolic.svg"
+  fi
   GNOME_EXT_STATUS="已安装至 ${GNOME_EXT_DST_DIR}（非默认前缀，未修改 GNOME enabled-extensions）"
 fi
 
@@ -248,7 +393,7 @@ SERVICE_OUT="${SYSTEMD_USER_DIR}/yiwei-daemon.service"
 sed \
   -e "s|@YW_DAEMON_EXEC@|${ESC_DAEMON_EXEC}|g" \
   -e "s|@YW_DAEMON_ARGS@|${ESC_DAEMON_ARGS}|g" \
-  "${SCRIPT_DIR}/yiwei-daemon.service.in" > "${SERVICE_OUT}"
+  "${TPL_SERVICE}" > "${SERVICE_OUT}"
 chmod 0644 "${SERVICE_OUT}"
 
 ENV_CONF_OUT="${ENV_D_DIR}/yiwei-ibus.conf"
@@ -420,6 +565,51 @@ wait_pids_exit() {
   return 1
 }
 
+LDD_CHECK_STATUS="已跳过（--skip-ldd-check）"
+if [[ "${SKIP_LDD_CHECK}" -eq 0 ]]; then
+  if ! command -v ldd >/dev/null 2>&1; then
+    LDD_CHECK_STATUS="已跳过（当前系统未提供 ldd）"
+  else
+    _LDD_BINS=("${BIN_DIR}/yiwei_d" "${BIN_DIR}/yiwei_tray" "${LIBEXEC_DIR}/ibus-engine-yiwei" "${BIN_DIR}/yiwei_share_d" "${BIN_DIR}/yiwei-ctl")
+    if [[ -n "${BIN_CAPTURE}" && -f "${BIN_DIR}/yiwei_capture" ]]; then
+      _LDD_BINS+=("${BIN_DIR}/yiwei_capture")
+    fi
+    _LDD_CHECKED=0
+    _LDD_MISSING=()
+    for _bin in "${_LDD_BINS[@]}"; do
+      if ! is_elf_binary "${_bin}"; then
+        continue
+      fi
+      _LDD_CHECKED=$((_LDD_CHECKED + 1))
+      _ldd_out="$(LC_ALL=C ldd "${_bin}" 2>&1 || true)"
+      while IFS= read -r _line; do
+        if [[ "${_line}" == *"not found"* ]]; then
+          _lib_name="$(printf '%s' "${_line}" | awk '{print $1}')"
+          _LDD_MISSING+=("$(basename "${_bin}"): ${_lib_name}")
+        fi
+      done <<< "${_ldd_out}"
+    done
+
+    if [[ "${#_LDD_MISSING[@]}" -gt 0 ]]; then
+      echo "error: 检测到缺失运行时共享库，安装已中止：" >&2
+      for _m in "${_LDD_MISSING[@]}"; do
+        echo "  - ${_m} (not found)" >&2
+      done
+      echo "" >&2
+      echo "请安装系统运行时依赖后重试（测试沙箱可传 --skip-ldd-check）：" >&2
+      echo "  Ubuntu / Debian:" >&2
+      echo "    sudo apt install librime1 libgtk-4-1 libibus-1.0-5 libcurl4 libsecret-1-0 ibus" >&2
+      echo "  Fedora:" >&2
+      echo "    sudo dnf install librime gtk4 ibus-libs libcurl libsecret ibus" >&2
+      exit 1
+    elif [[ "${_LDD_CHECKED}" -eq 0 ]]; then
+      LDD_CHECK_STATUS="已跳过（未检测到 ELF 动态可执行文件）"
+    else
+      LDD_CHECK_STATUS="通过（已检查 ${_LDD_CHECKED} 个 ELF 二进制，0 缺库）"
+    fi
+  fi
+fi
+
 DAEMON_RESTART_STATUS="已跳过（--no-restart）"
 if [[ "${RESTART_DAEMON}" -eq 1 ]]; then
   _SYSTEMD_RESTARTED=0
@@ -527,8 +717,12 @@ if [[ "${RESTART_DAEMON}" -eq 1 ]]; then
 fi
 
 echo "一苇 Linux 用户级安装完成：${PREFIX}"
+echo "  - 安装模式：${INSTALL_MODE_LABEL}"
 echo "  - 守护进程：${BIN_DIR}/yiwei_d, ${BIN_DIR}/yiwei_share_d"
+echo "  - 私有运行库：${LIB_YIWEI_STATUS}"
+echo "  - 核心词库：${RIME_STATUS}"
 echo "  - 截图工作进程：${CAPTURE_STATUS}"
+echo "  - 运行库检查：${LDD_CHECK_STATUS}"
 echo "  - 守护进程重启：${DAEMON_RESTART_STATUS}"
 echo "  - 托盘与控制：${BIN_DIR}/yiwei_tray, ${BIN_DIR}/yiwei-ctl"
 echo "  - IBus 引擎：${LIBEXEC_DIR}/ibus-engine-yiwei"

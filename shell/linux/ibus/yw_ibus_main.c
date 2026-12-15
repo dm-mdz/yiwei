@@ -17,6 +17,9 @@
 
 #define YW_IBUS_COMPONENT_NAME "org.yiwei.IBus.Yiwei"
 #define YW_IBUS_ENGINE_NAME "yiwei"
+#ifndef YW_VERSION_STR
+#define YW_VERSION_STR "0.2.0"
+#endif
 
 static void yw_ibus__on_bus_disconnected(dm_io IBusBus *pstBus, dm_io gpointer pvUser)
 {
@@ -103,7 +106,7 @@ int main(int argc, char **argv)
       }
       else
       {
-        pstComp = ibus_component_new(YW_IBUS_COMPONENT_NAME, "Yiwei Chinese IME", "0.1.0",
+        pstComp = ibus_component_new(YW_IBUS_COMPONENT_NAME, "Yiwei Chinese IME", YW_VERSION_STR,
                                      "Apache-2.0", "Yiwei", "", "", "yiwei");
         if (NULL != pstComp)
         {

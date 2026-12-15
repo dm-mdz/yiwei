@@ -6,28 +6,31 @@
  * SPDX-License-Identifier: Apache-2.0
  ******************************************************************************
  */
-
 #include "yw_tray_panel.h"
 #include "yw_tray_aux.h"
 #include "yw_tray_remote_asr.h"
 #include "yw_win_res.h"
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
 #define YW__PANEL_CLASS L"YiweiTrayPopover312Class"
 #define YW__PANEL_WIDTH_PX 312
 #define YW__PANEL_MAX_H_DIP 620
 #define YW__PANEL_MAX_ZONES 128u
 #define YW__IDC_HW_EDIT 4001
 #define YW__EM_SETCUEBANNER 0x1501u
-
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0u
 #endif
 #ifndef MAPVK_VSC_TO_VK_EX
 #define MAPVK_VSC_TO_VK_EX 3u
+#endif
+#ifndef YW_VERSION_WSTR
+#ifdef YW_VERSION_STR
+#define YW_VERSION_WSTR TEXT(YW_VERSION_STR)
+#else
+#define YW_VERSION_WSTR L"0.2.0"
+#endif
 #endif
 
 typedef struct yw_panel_pal
@@ -99,7 +102,6 @@ struct yw_tray_panel
   yw_shell_p1_hotword_list_st stHw;
   yw_hk_rec_fsm_st stHkRec;
   wchar_t awNotice[128];
-
   int bVisible;
   int bExpanded;
   int bHwOpen;
@@ -115,7 +117,6 @@ struct yw_tray_panel
   int bLargeDictReady;
   int bTrackLeave;
   int iHoverZone;
-
   POINT ptAnchor;
   int iContentH;
   int iViewH;
@@ -988,7 +989,7 @@ static int yw__p_paint_expanded(dm_io yw_tray_panel_t *pstP, dm_in HDC hdc,
     else
     {
       yw__p_draw_text(hdc, hFSub, bCanAct ? pstPal->crBlue : pstPal->crSub, &rcSub,
-                      L"Yiwei v0.1.0 · Apache-2.0", DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                      L"Yiwei v" YW_VERSION_WSTR L" · Apache-2.0", DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
     yw__p_add_zone(pstP, rcAbout, YW_ZA_SHOW_ABOUT, 0u, 1);
 
@@ -1914,5 +1915,4 @@ void yw_tray_panel_update_state(dm_io yw_tray_panel_t *pstPanel,
     yw__p_reposition(pstPanel);
     (void)InvalidateRect(pstPanel->hwnd, NULL, FALSE);
   }
-  return;
 }

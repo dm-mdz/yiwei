@@ -21,6 +21,9 @@
 #include <unistd.h>
 
 #define YW__MAC_DL_RESOURCE_SEC 86400.0
+#ifndef YW_VERSION_STR
+#define YW_VERSION_STR "0.2.0"
+#endif
 
 @interface YWHttpDelegate : NSObject <NSURLSessionDataDelegate>
 @property(nonatomic, assign) const char *const *allowHosts;
@@ -268,7 +271,7 @@ int yw_plat_http_get_ex(dm_in const yw_http_get_opt_st *pstOpt, dm_out uint8 *pu
     }
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.HTTPMethod = @"GET";
-    [req setValue:@"Yiwei_C/0.1.0" forHTTPHeaderField:@"User-Agent"];
+    [req setValue:@"Yiwei_C/" YW_VERSION_STR forHTTPHeaderField:@"User-Agent"];
     if ((NULL != pstOpt->pcIfNoneMatch) && ('\0' != pstOpt->pcIfNoneMatch[0]))
     {
       NSString *etag = [NSString stringWithUTF8String:pstOpt->pcIfNoneMatch];

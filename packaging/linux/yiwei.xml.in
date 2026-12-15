@@ -3,7 +3,7 @@
   <name>org.yiwei.IBus.Yiwei</name>
   <description>Yiwei Chinese IME Component</description>
   <exec>@YW_IBUS_ENGINE_EXEC@ --ibus</exec>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <author>Yiwei Contributors</author>
   <license>Apache-2.0</license>
   <homepage>https://github.com/dm-mdz/yiwei</homepage>

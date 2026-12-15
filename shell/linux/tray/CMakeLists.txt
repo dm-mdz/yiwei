@@ -38,7 +38,7 @@ if(UNIX AND NOT APPLE)
 
     target_compile_definitions(yw_linux_tray_objs PRIVATE
       _POSIX_C_SOURCE=200809L
-      YW_LINUX_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../assets"
+      $<$<NOT:$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>:YW_LINUX_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../assets">
     )
 
     target_link_libraries(yw_linux_tray_objs PUBLIC

@@ -21,6 +21,15 @@
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0u
 #endif
+#ifndef YW_VERSION_WSTR
+#ifdef YW_VERSION_STR
+#define YW__ABOUT_WSTR2(s) L##s
+#define YW__ABOUT_WSTR(s) YW__ABOUT_WSTR2(s)
+#define YW_VERSION_WSTR YW__ABOUT_WSTR(YW_VERSION_STR)
+#else
+#define YW_VERSION_WSTR L"0.2.0"
+#endif
+#endif
 
 struct yw_tray_about
 {
@@ -146,7 +155,7 @@ static void yw__about_paint(dm_io yw_tray_about_t *pstA, dm_in HDC hdc)
                 iY + yw_tray_aux_scale(pstA->hwnd, 20)};
     (void)SelectObject(hdc, hFVer);
     (void)SetTextColor(hdc, crSub);
-    (void)DrawTextW(hdc, L"版本 0.1.0 · Apache-2.0", -1, &rcV,
+    (void)DrawTextW(hdc, L"版本 " YW_VERSION_WSTR L" · Apache-2.0", -1, &rcV,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     iY += yw_tray_aux_scale(pstA->hwnd, 22);
   }

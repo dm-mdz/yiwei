@@ -902,11 +902,16 @@
                                       target:owner
                                       action:@selector(onCloseSettingsWindow:)
                                          tag:0];
-  [stack
-      addArrangedSubview:[self makeRowWithLeft:[self makeLabel:@"0.1.0 · Apache-2.0 · 100% 本地离线"
-                                                          font:subFont
-                                                         color:ink2]
-                                         right:closeBtn]];
+  NSString *appVer = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+  if (![appVer isKindOfClass:[NSString class]] || appVer.length == 0)
+  {
+    appVer = @"0.2.0";
+  }
+  NSString *verFooter = [NSString stringWithFormat:@"%@ · Apache-2.0 · 100%% 本地离线", appVer];
+  [stack addArrangedSubview:[self makeRowWithLeft:[self makeLabel:verFooter
+                                                             font:subFont
+                                                            color:ink2]
+                                            right:closeBtn]];
 
   BOOL hadDocView = (_scrollView.documentView != nil);
   NSPoint prevScrollOrigin = _scrollView.contentView.bounds.origin;

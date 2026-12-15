@@ -49,6 +49,21 @@ FORBIDDEN_IME_LLAMA_PREFIXES = (
     "libmtmd",
 )
 
+FORBIDDEN_BUNDLE_EXTS = frozenset((
+    ".cer", ".pfx", ".p12", ".pem", ".key", ".sk", ".jks", ".keystore",
+    ".mobileprovision", ".env",
+    ".onnx", ".gguf", ".pt", ".pth", ".pkl", ".pickle", ".ckpt",
+))
+FORBIDDEN_BUNDLE_NAMES = frozenset((
+    "local.env",
+    ".env",
+    "yiwei_ext.dict.yaml",
+    "pinyin_simp.dict.yaml",
+))
+
+_SHA1_HEX_RE = re.compile(r"^[0-9A-Fa-f]{40}$")
+_PAREN_TOKEN_RE = re.compile(r"\(([A-Za-z0-9]{4,16})\)")
+
 FW_PREFIX = "@executable_path/../Frameworks/"
 LIBRIME_REL_ID = FW_PREFIX + LIBRIME_DYLIB
 
@@ -78,15 +93,87 @@ FORBIDDEN_TOOLS_SHELL_PATTERNS = (
 )
 
 
-def run_cmd(cmd: list[str], capture: bool = False) -> subprocess.CompletedProcess[str]:
+def redact_identity(identity: str | None) -> str:
+    """Redact codesigning identity so CN, personal name, or Team ID never appears in logs."""
+    if not identity:
+        return "(none)"
+    val = identity.strip()
+    if val == "-":
+        return "ad-hoc (-)"
+    for prefix in (
+        "Developer ID Application:",
+        "Developer ID Installer:",
+        "Apple Development:",
+        "Apple Distribution:",
+    ):
+        if val.startswith(prefix):
+            return f"{prefix[:-1]} (redacted)"
+    if _SHA1_HEX_RE.fullmatch(val):
+        return "sha1 (redacted)"
+    return "custom-identity (redacted)"
+
+
+def _expand_identity_secrets(identity: str | None) -> tuple[str, ...]:
+    """Return sensitive substrings derived from a signing identity for stderr scrubbing."""
+    if not identity:
+        return ()
+    val = identity.strip()
+    if not val or val == "-":
+        return ()
+    items: list[str] = [val]
+    if ":" in val:
+        tail = val.split(":", 1)[1].strip()
+        if len(tail) >= 4:
+            items.append(tail)
+    for m in _PAREN_TOKEN_RE.finditer(val):
+        tok = m.group(1)
+        if tok not in items:
+            items.append(tok)
+    return tuple(sorted(set(items), key=len, reverse=True))
+
+
+def _scrub_text(text: str, secrets: tuple[str, ...]) -> str:
+    out = text
+    for sec in secrets:
+        if sec and sec in out:
+            out = out.replace(sec, "(redacted)")
+    return out
+
+
+def redact_cmd_for_log(cmd: list[str]) -> str:
+    """Format a subprocess command safely with signing identities and keychain profiles redacted."""
+    redacted: list[str] = []
+    redact_next: str | None = None
+    for tok in cmd:
+        if redact_next == "sign":
+            redacted.append(redact_identity(tok))
+            redact_next = None
+            continue
+        if redact_next == "profile":
+            redacted.append("keychain-profile (redacted)")
+            redact_next = None
+            continue
+        redacted.append(tok)
+        if tok in ("--sign", "-s"):
+            redact_next = "sign"
+        elif tok == "--keychain-profile":
+            redact_next = "profile"
+    return " ".join(redacted)
+
+
+def run_cmd(
+    cmd: list[str],
+    capture: bool = False,
+    redact_secrets: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[str]:
     res = subprocess.run(cmd, text=True, capture_output=capture)
     if res.returncode != 0:
         if capture:
             if res.stdout:
-                print(res.stdout, file=sys.stderr)
+                print(_scrub_text(res.stdout, redact_secrets), file=sys.stderr)
             if res.stderr:
-                print(res.stderr, file=sys.stderr)
-        raise RuntimeError(f"command failed ({res.returncode}): {' '.join(cmd)}")
+                print(_scrub_text(res.stderr, redact_secrets), file=sys.stderr)
+        raise RuntimeError(f"command failed ({res.returncode}): {redact_cmd_for_log(cmd)}")
     return res
 
 
@@ -486,6 +573,19 @@ def audit_ime_icon_tiff(tiff_path: str) -> list[dict[str, object]]:
     return frames
 
 
+def audit_bundle_forbidden_files(out_app: str) -> None:
+    """Verify staged .app contains zero certificates, private keys, env files, or model weights."""
+    for dirpath, _dirnames, files in os.walk(out_app):
+        for fname in sorted(files):
+            low = fname.lower()
+            rel = os.path.relpath(os.path.join(dirpath, fname), out_app)
+            if low in FORBIDDEN_BUNDLE_NAMES or low.startswith(".env."):
+                raise RuntimeError(f"forbidden file must NOT be bundled: {rel}")
+            _, ext = os.path.splitext(low)
+            if ext in FORBIDDEN_BUNDLE_EXTS:
+                raise RuntimeError(f"forbidden file extension '{ext}' must NOT be bundled: {rel}")
+
+
 def audit_staged_bundle(
     out_app: str,
     repo_root: str,
@@ -564,14 +664,19 @@ def audit_staged_bundle(
                 f"{LIBRIME_DYLIB} archs {librime_archs} do not match thinned target {shell_archs}"
             )
 
-    # 5. 审计 3 份 Apache-2.0 词典文件齐全且非空，且不打包冗余重复副本 pinyin_simp.dict.yaml
+    # 5. 审计 3 份 Apache-2.0 词典文件齐全且非空，且不打包任何多余/重复词典（如 pinyin_simp / yiwei_ext）
     for fname in RIME_DICT_FILES:
         fpath = os.path.join(rime_dir, fname)
         if (not os.path.isfile(fpath)) or os.path.getsize(fpath) == 0:
             raise RuntimeError(f"missing or empty staged Rime dictionary file: {fpath}")
-    dup_dict = os.path.join(rime_dir, "pinyin_simp.dict.yaml")
-    if os.path.exists(dup_dict):
-        raise RuntimeError(f"redundant duplicate dictionary must NOT be bundled: {dup_dict}")
+    actual_rime_files = sorted(os.listdir(rime_dir))
+    expected_rime_files = sorted(RIME_DICT_FILES)
+    if actual_rime_files != expected_rime_files:
+        extra = [f for f in actual_rime_files if f not in RIME_DICT_FILES]
+        raise RuntimeError(
+            f"unexpected file(s) in staged Resources/rime (only {expected_rime_files} allowed): {extra}"
+        )
+    audit_bundle_forbidden_files(out_app)
 
     # 6. 审计纯输入法+语音物理隔离：禁止包含 Helpers/ 或任何 P2 工具二进制，且 Info.plist 不申请录屏/本地网络权限
     helpers_dir = os.path.join(out_app, "Contents", "Helpers")
@@ -755,6 +860,7 @@ def audit_tools_bundle(out_app: str, repo_root: str, build_dir: str) -> None:
             raise RuntimeError(f"YiweiTools.app Info.plist missing {req_key}")
     if "NSMicrophoneUsageDescription" in plist:
         raise RuntimeError("YiweiTools.app Info.plist must NOT declare NSMicrophoneUsageDescription")
+    audit_bundle_forbidden_files(out_app)
 
 
 def stage_tools_app(repo_root: str, build_dir: str, out_app: str) -> None:
@@ -829,47 +935,144 @@ def detect_default_signing_identity() -> str:
     return sha1 if name_counts.get(name, 0) >= 2 else name
 
 
-def codesign_item(identity: str, path: str, use_timestamp: bool) -> None:
-    cmd = ["codesign", "--force", "--sign", identity]
-    if identity != "-" and not use_timestamp:
-        cmd.append("--timestamp=none")
-    cmd.append(path)
-    run_cmd(cmd)
+def should_enable_hardened_runtime(
+    identity: str,
+    use_timestamp: bool,
+    hardened_runtime: bool = False,
+) -> bool:
+    """Enable Hardened Runtime when explicitly requested or when formal signing uses --timestamp."""
+    return bool(hardened_runtime or (identity != "-" and use_timestamp))
 
 
-def sign_bundle(out_app: str, identity: str, use_timestamp: bool = False) -> None:
+def codesign_item(
+    identity: str,
+    path: str,
+    use_timestamp: bool,
+    hardened_runtime: bool = False,
+    entitlements: str | None = None,
+) -> None:
+    effective_hr = should_enable_hardened_runtime(identity, use_timestamp, hardened_runtime)
+    cmd = ["codesign", "--force"]
+    if identity != "-":
+        if use_timestamp:
+            cmd.append("--timestamp")
+        else:
+            cmd.append("--timestamp=none")
+    if effective_hr:
+        cmd.extend(["--options", "runtime"])
+    if entitlements:
+        if not os.path.isfile(entitlements):
+            raise FileNotFoundError(f"entitlements plist not found: {entitlements}")
+        cmd.extend(["--entitlements", entitlements])
+    cmd.extend(["--sign", identity, path])
+    run_cmd(cmd, capture=True, redact_secrets=_expand_identity_secrets(identity))
+
+
+def sign_bundle(
+    out_app: str,
+    identity: str,
+    use_timestamp: bool = False,
+    hardened_runtime: bool = False,
+    entitlements: str | None = None,
+) -> None:
     fw_dir = os.path.join(out_app, "Contents", "Frameworks")
     macos_dir = os.path.join(out_app, "Contents", "MacOS")
+    effective_hr = should_enable_hardened_runtime(identity, use_timestamp, hardened_runtime)
 
     subprocess.run(["xattr", "-cr", out_app], check=False)
 
     # 严格由内向外签名（禁用外层 --deep 盲签）：
-    # Frameworks/*.dylib -> MacOS/yiwei_d -> 主 Yiwei.app
+    # Frameworks/*.dylib (no entitlements) -> MacOS/yiwei_d (+entitlements) -> 主 Yiwei.app (+entitlements)
     if os.path.isdir(fw_dir):
         for fname in sorted(os.listdir(fw_dir)):
             fpath = os.path.join(fw_dir, fname)
             if fname.endswith(".dylib") and os.path.isfile(fpath):
-                codesign_item(identity, fpath, use_timestamp)
+                codesign_item(
+                    identity,
+                    fpath,
+                    use_timestamp,
+                    hardened_runtime=effective_hr,
+                    entitlements=None,
+                )
     daemon_path = os.path.join(macos_dir, "yiwei_d")
     if os.path.isfile(daemon_path):
-        codesign_item(identity, daemon_path, use_timestamp)
-    codesign_item(identity, out_app, use_timestamp)
-    run_cmd(["codesign", "--verify", "--deep", "--strict", "--verbose=2", out_app], capture=True)
-    print(f"PASS  codesign verified (inside-out, --deep --strict, identity={identity}): {out_app}")
+        codesign_item(
+            identity,
+            daemon_path,
+            use_timestamp,
+            hardened_runtime=effective_hr,
+            entitlements=entitlements,
+        )
+    codesign_item(
+        identity,
+        out_app,
+        use_timestamp,
+        hardened_runtime=effective_hr,
+        entitlements=entitlements,
+    )
+    run_cmd(
+        ["codesign", "--verify", "--deep", "--strict", "--verbose=2", out_app],
+        capture=True,
+        redact_secrets=_expand_identity_secrets(identity),
+    )
+    hr_tag = "runtime=on" if effective_hr else "runtime=off"
+    print(
+        f"PASS  codesign verified (inside-out, --deep --strict, {hr_tag}, "
+        f"identity={redact_identity(identity)}): {out_app}"
+    )
 
 
-def sign_tools_bundle(out_app: str, identity: str, use_timestamp: bool = False) -> None:
+def sign_tools_bundle(
+    out_app: str,
+    identity: str,
+    use_timestamp: bool = False,
+    hardened_runtime: bool = False,
+    entitlements: str | None = None,
+) -> None:
+    fw_dir = os.path.join(out_app, "Contents", "Frameworks")
     macos_dir = os.path.join(out_app, "Contents", "MacOS")
+    effective_hr = should_enable_hardened_runtime(identity, use_timestamp, hardened_runtime)
     subprocess.run(["xattr", "-cr", out_app], check=False)
 
-    # 由内向外签名：yiwei_tools_d / yiwei_share_d / yiwei_capture -> YiweiTools.app
+    # 由内向外签名：Frameworks/*.dylib (如有) -> yiwei_share_d / yiwei_capture -> YiweiTools.app
+    if os.path.isdir(fw_dir):
+        for fname in sorted(os.listdir(fw_dir)):
+            fpath = os.path.join(fw_dir, fname)
+            if fname.endswith(".dylib") and os.path.isfile(fpath):
+                codesign_item(
+                    identity,
+                    fpath,
+                    use_timestamp,
+                    hardened_runtime=effective_hr,
+                    entitlements=None,
+                )
     for bin_name in TOOLS_HELPER_BINS:
         bpath = os.path.join(macos_dir, bin_name)
         if os.path.isfile(bpath):
-            codesign_item(identity, bpath, use_timestamp)
-    codesign_item(identity, out_app, use_timestamp)
-    run_cmd(["codesign", "--verify", "--deep", "--strict", "--verbose=2", out_app], capture=True)
-    print(f"PASS  codesign verified (inside-out, --deep --strict, identity={identity}): {out_app}")
+            codesign_item(
+                identity,
+                bpath,
+                use_timestamp,
+                hardened_runtime=effective_hr,
+                entitlements=entitlements,
+            )
+    codesign_item(
+        identity,
+        out_app,
+        use_timestamp,
+        hardened_runtime=effective_hr,
+        entitlements=entitlements,
+    )
+    run_cmd(
+        ["codesign", "--verify", "--deep", "--strict", "--verbose=2", out_app],
+        capture=True,
+        redact_secrets=_expand_identity_secrets(identity),
+    )
+    hr_tag = "runtime=on" if effective_hr else "runtime=off"
+    print(
+        f"PASS  codesign verified (inside-out, --deep --strict, {hr_tag}, "
+        f"identity={redact_identity(identity)}): {out_app}"
+    )
 
 
 def stop_installed_ime_processes(input_methods_dir: str) -> None:
@@ -1049,6 +1252,21 @@ def main(argv: list[str] | None = None) -> int:
         help="Request Apple online secure timestamp during Developer ID signing (for notarized releases)",
     )
     parser.add_argument(
+        "--hardened-runtime",
+        action="store_true",
+        help="Enable Hardened Runtime (--options runtime); auto-enabled when formal signing uses --timestamp",
+    )
+    parser.add_argument(
+        "--entitlements",
+        default=None,
+        help="Entitlements plist path for Yiwei.app and yiwei_d (auto-probes packaging/mac/entitlements-ime.plist under Hardened Runtime)",
+    )
+    parser.add_argument(
+        "--tools-entitlements",
+        default=None,
+        help="Entitlements plist path for YiweiTools.app and its helpers (auto-probes packaging/mac/entitlements-tools.plist under Hardened Runtime)",
+    )
+    parser.add_argument(
         "--install-user",
         action="store_true",
         help="Atomically replace ~/Library/Input Methods/Yiwei.app",
@@ -1062,7 +1280,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.install_user and args.sign is None:
         args.sign = detect_default_signing_identity()
         if args.sign != "-":
-            print(f"INFO  --install-user without --sign: auto-selected signing identity '{args.sign}'")
+            print(
+                "INFO  --install-user without --sign: auto-selected signing identity "
+                f"'{redact_identity(args.sign)}'"
+            )
         else:
             print(
                 "INFO  --install-user without --sign: no formal codesigning identity found, "
@@ -1076,6 +1297,20 @@ def main(argv: list[str] | None = None) -> int:
         args.out_tools_app or os.path.join(build_dir, "dist", "YiweiTools.app")
     )
 
+    ime_entitlements = os.path.abspath(args.entitlements) if args.entitlements else None
+    tools_entitlements = os.path.abspath(args.tools_entitlements) if args.tools_entitlements else None
+    if args.sign is not None and should_enable_hardened_runtime(
+        args.sign, args.timestamp, args.hardened_runtime
+    ):
+        if ime_entitlements is None:
+            default_ime_ent = os.path.join(repo_root, "packaging", "mac", "entitlements-ime.plist")
+            if os.path.isfile(default_ime_ent):
+                ime_entitlements = default_ime_ent
+        if tools_entitlements is None:
+            default_tools_ent = os.path.join(repo_root, "packaging", "mac", "entitlements-tools.plist")
+            if os.path.isfile(default_tools_ent):
+                tools_entitlements = default_tools_ent
+
     if args.target in ("all", "ime"):
         stage_app(
             repo_root,
@@ -1085,14 +1320,26 @@ def main(argv: list[str] | None = None) -> int:
             rime_root=args.rime_root,
         )
         if args.sign is not None:
-            sign_bundle(out_app, args.sign, use_timestamp=args.timestamp)
+            sign_bundle(
+                out_app,
+                args.sign,
+                use_timestamp=args.timestamp,
+                hardened_runtime=args.hardened_runtime,
+                entitlements=ime_entitlements,
+            )
         if args.install_user:
             install_user_bundle(out_app, args.backup_dir, verify_signed=(args.sign is not None))
 
     if args.target in ("all", "tools"):
         stage_tools_app(repo_root, build_dir, out_tools_app)
         if args.sign is not None:
-            sign_tools_bundle(out_tools_app, args.sign, use_timestamp=args.timestamp)
+            sign_tools_bundle(
+                out_tools_app,
+                args.sign,
+                use_timestamp=args.timestamp,
+                hardened_runtime=args.hardened_runtime,
+                entitlements=tools_entitlements,
+            )
         if args.install_user:
             install_user_tools_bundle(out_tools_app, verify_signed=(args.sign is not None))
     return 0

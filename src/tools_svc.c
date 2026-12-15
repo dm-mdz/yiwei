@@ -28,7 +28,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#define YW__TOOLS_VER "0.1.0"
+#ifndef YW_VERSION_STR
+#define YW_VERSION_STR "0.2.0"
+#endif
+#define YW__TOOLS_VER YW_VERSION_STR
 #define YW__TOOLS_PATH_MAX 512u
 #define YW__TOOLS_DIR_MODE 0700
 

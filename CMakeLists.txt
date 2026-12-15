@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 project(Yiwei_C
-  VERSION 0.1.0
+  VERSION 0.2.0
   DESCRIPTION "Yiwei_C - Cross-platform minimal Chinese IME & offline voice daemon"
   LANGUAGES C CXX)
 
@@ -76,9 +76,25 @@ endif()
 if(MSVC)
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /utf-8 /experimental:c11atomics /wd4200")
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /utf-8 /wd4200")
+else()
+  get_filename_component(_yw_dm_root_real "${DM_ROOT}" REALPATH)
+  add_compile_options(
+    "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=Yiwei_C"
+    "-ffile-prefix-map=${CMAKE_BINARY_DIR}=build"
+    "-ffile-prefix-map=${DM_ROOT}=DM"
+    "-ffile-prefix-map=${_yw_dm_root_real}=DM"
+  )
 endif()
 
 add_subdirectory("${DM_ROOT}/public" "${CMAKE_BINARY_DIR}/dm_build" EXCLUDE_FROM_ALL)
+
+# ---- Single source of truth for Yiwei_C version macros across C/CXX/OBJC/RC targets ----
+add_compile_definitions(
+  YW_VERSION_STR="${PROJECT_VERSION}"
+  YW_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+  YW_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+  YW_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+)
 
 if(NOT TARGET dm_yyjson)
   message(FATAL_ERROR

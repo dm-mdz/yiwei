@@ -110,6 +110,9 @@ rm -f \
   "${PREFIX}/bin/yiwei_tray" \
   "${PREFIX}/bin/yiwei-ctl" \
   "${PREFIX}/libexec/ibus-engine-yiwei" \
+  "${PREFIX}/lib/yiwei/libsherpa-onnx-c-api.so" \
+  "${PREFIX}/lib/yiwei/libonnxruntime.so" \
+  "${PREFIX}/lib/yiwei/libonnxruntime_providers_shared.so" \
   "${PREFIX}/share/icons/hicolor/scalable/apps/yiwei-tray-dark.svg" \
   "${PREFIX}/share/icons/hicolor/scalable/apps/yiwei-tray-light.svg" \
   "${PREFIX}/share/icons/hicolor/scalable/apps/yiwei-tray-symbolic.svg" \
@@ -125,6 +128,15 @@ rm -f \
   "${CONFIG_DIR}/environment.d/yiwei-ibus.conf" \
   "${CONFIG_DIR}/systemd/user/yiwei-daemon.service"
 
+for _so_ver in \
+  "${PREFIX}/lib/yiwei/libsherpa-onnx-c-api.so."* \
+  "${PREFIX}/lib/yiwei/libonnxruntime.so."* \
+  "${PREFIX}/lib/yiwei/libonnxruntime_providers_shared.so."*; do
+  if [[ -e "${_so_ver}" || -L "${_so_ver}" ]]; then
+    rm -f "${_so_ver}"
+  fi
+done
+rmdir "${PREFIX}/lib/yiwei" 2>/dev/null || true
 rmdir "${PREFIX}/share/yiwei/icons" 2>/dev/null || true
 rm -rf "${PREFIX}/share/yiwei/rime"
 

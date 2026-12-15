@@ -21,6 +21,15 @@
 
 #define YW__WINHTTP_CHUNK 16384u
 #define YW__WINHTTP_PATH_MAX 3840u
+#ifndef YW_VERSION_WSTR
+#ifdef YW_VERSION_STR
+#define YW__HTTP_WSTR2(s) L##s
+#define YW__HTTP_WSTR(s) YW__HTTP_WSTR2(s)
+#define YW_VERSION_WSTR YW__HTTP_WSTR(YW_VERSION_STR)
+#else
+#define YW_VERSION_WSTR L"0.2.0"
+#endif
+#endif
 
 typedef struct yw__winhttp_req
 {
@@ -384,8 +393,8 @@ static int yw__winhttp_exec(dm_io yw__winhttp_req_st *pstR)
   {
     dwAccess = WINHTTP_ACCESS_TYPE_NO_PROXY;
   }
-  hSess = WinHttpOpen(L"Yiwei_C/0.1.0", dwAccess, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS,
-                      0u);
+  hSess = WinHttpOpen(L"Yiwei_C/" YW_VERSION_WSTR, dwAccess, WINHTTP_NO_PROXY_NAME,
+                      WINHTTP_NO_PROXY_BYPASS, 0u);
   if (NULL == hSess)
   {
     return DM_IO;

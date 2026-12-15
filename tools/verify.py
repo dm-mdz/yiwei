@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -703,8 +704,137 @@ def run_clang_tidy(build_dir: str) -> None:
 
 
 SPDX_SCAN_DIRS = ("src", "shell", "test", "tools", "oss", "packaging")
-SPDX_SCAN_EXTS = (".c", ".h", ".cpp", ".hpp", ".m", ".mm", ".js", ".css", ".py", ".sh", ".ps1")
+SPDX_SCAN_EXTS = (".c", ".h", ".cpp", ".hpp", ".m", ".mm", ".js", ".css", ".py", ".sh", ".ps1", ".nsi", ".nsh")
 SPDX_REQUIRED_TAG = "SPDX-License-Identifier: Apache-2.0"
+
+
+def check_version_parity(repo_root: str = REPO_ROOT) -> list[str]:
+    """门禁：校验根 CMakeLists.txt 单真相源版本号与全仓关键构建/清单/资源文件严格一致。"""
+    print("[yiwei] === Version single-source-of-truth parity gate ===")
+    drifts: list[str] = []
+
+    root_cmake = os.path.join(repo_root, "CMakeLists.txt")
+    try:
+        with open(root_cmake, "r", encoding="utf-8") as fp:
+            cmake_txt = fp.read()
+    except OSError as exc:
+        msg = f"CMakeLists.txt: read error ({exc})"
+        print(f"[yiwei] FAIL: {msg}", file=sys.stderr)
+        return [msg]
+
+    m_ver = re.search(
+        r"project\s*\(\s*Yiwei_C\b[^)]*\bVERSION\s+([0-9]+\.[0-9]+\.[0-9]+)\b",
+        cmake_txt,
+        flags=re.S,
+    )
+    if not m_ver:
+        msg = "CMakeLists.txt: failed to parse project(Yiwei_C VERSION X.Y.Z)"
+        print(f"[yiwei] FAIL: {msg}", file=sys.stderr)
+        return [msg]
+
+    ver = m_ver.group(1)
+    ver4 = f"{ver}.0"
+    v_major, v_minor, v_patch = ver.split(".")
+
+    def _read(rel: str) -> str | None:
+        full = os.path.join(repo_root, *rel.split("/"))
+        if not os.path.isfile(full):
+            drifts.append(f"{rel}: missing file")
+            return None
+        with open(full, "r", encoding="utf-8", errors="ignore") as fp:
+            return fp.read()
+
+    # 1) shell/win/CMakeLists.txt (standalone VERSION)
+    win_cmake = _read("shell/win/CMakeLists.txt")
+    if win_cmake is not None:
+        m = re.search(
+            r"project\s*\(\s*YiweiWinShell\b[^)]*\bVERSION\s+([0-9]+\.[0-9]+\.[0-9]+)\b",
+            win_cmake,
+            flags=re.S,
+        )
+        if not m or m.group(1) != ver:
+            drifts.append(
+                f"shell/win/CMakeLists.txt: VERSION={m.group(1) if m else 'MISSING'} != {ver}"
+            )
+
+    # 2) src/daemon.h (fallback YW_VERSION_STR / YW_DAEMON_VERSION)
+    daemon_h = _read("src/daemon.h")
+    if daemon_h is not None:
+        m = re.search(r'#define\s+YW_VERSION_STR\s+"([0-9]+\.[0-9]+\.[0-9]+)"', daemon_h)
+        if not m:
+            m = re.search(r'#define\s+YW_DAEMON_VERSION\s+"([0-9]+\.[0-9]+\.[0-9]+)"', daemon_h)
+        if not m or m.group(1) != ver:
+            drifts.append(f"src/daemon.h: fallback version={m.group(1) if m else 'MISSING'} != {ver}")
+
+    # 3) shell/win/yiwei_tray*.manifest (version="X.Y.Z.0")
+    for mf_rel in ("shell/win/yiwei_tray.manifest", "shell/win/yiwei_tray_uiaccess.manifest"):
+        mf_txt = _read(mf_rel)
+        if mf_txt is not None:
+            m = re.search(
+                r'<assemblyIdentity[^>]*name="Yiwei\.Tray"[^>]*version="([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)"',
+                mf_txt,
+                flags=re.S,
+            )
+            if not m or m.group(1) != ver4:
+                drifts.append(f"{mf_rel}: version={m.group(1) if m else 'MISSING'} != {ver4}")
+
+    # 4) shell/win/yw_win_res.rc & shell/win/yw_tsf_res.rc (VS_VERSION_INFO + YW_VERSION_* fallbacks)
+    for rc_rel in ("shell/win/yw_win_res.rc", "shell/win/yw_tsf_res.rc"):
+        rc_txt = _read(rc_rel)
+        if rc_txt is not None:
+            if "VS_VERSION_INFO" not in rc_txt or "FILEVERSION" not in rc_txt or "PRODUCTVERSION" not in rc_txt:
+                drifts.append(f"{rc_rel}: missing VS_VERSION_INFO / FILEVERSION / PRODUCTVERSION")
+            else:
+                m_maj = re.search(r"#define\s+YW_VERSION_MAJOR\s+([0-9]+)", rc_txt)
+                m_min = re.search(r"#define\s+YW_VERSION_MINOR\s+([0-9]+)", rc_txt)
+                m_pat = re.search(r"#define\s+YW_VERSION_PATCH\s+([0-9]+)", rc_txt)
+                m_str = re.search(r'#define\s+YW_VERSION_STR\s+"([0-9]+\.[0-9]+\.[0-9]+)"', rc_txt)
+                got_tuple = (
+                    m_maj.group(1) if m_maj else "?",
+                    m_min.group(1) if m_min else "?",
+                    m_pat.group(1) if m_pat else "?",
+                )
+                if got_tuple != (v_major, v_minor, v_patch):
+                    drifts.append(
+                        f"{rc_rel}: YW_VERSION_{{MAJOR,MINOR,PATCH}}={'.'.join(got_tuple)} != {ver}"
+                    )
+                if not m_str or m_str.group(1) != ver:
+                    drifts.append(
+                        f"{rc_rel}: YW_VERSION_STR={m_str.group(1) if m_str else 'MISSING'} != {ver}"
+                    )
+
+    # 5) shell/mac/Info.plist & shell/mac/Info-Tools.plist
+    for pl_rel in ("shell/mac/Info.plist", "shell/mac/Info-Tools.plist"):
+        pl_full = os.path.join(repo_root, *pl_rel.split("/"))
+        if not os.path.isfile(pl_full):
+            drifts.append(f"{pl_rel}: missing file")
+            continue
+        try:
+            with open(pl_full, "rb") as fp:
+                pl_data = plistlib.load(fp)
+            got = str(pl_data.get("CFBundleShortVersionString", ""))
+            if got != ver:
+                drifts.append(f"{pl_rel}: CFBundleShortVersionString={got!r} != {ver!r}")
+        except Exception as exc:
+            drifts.append(f"{pl_rel}: plist parse error ({exc})")
+
+    # 6) packaging/linux/yiwei.xml.in
+    xml_txt = _read("packaging/linux/yiwei.xml.in")
+    if xml_txt is not None:
+        m = re.search(r"<version>\s*([0-9]+\.[0-9]+\.[0-9]+)\s*</version>", xml_txt)
+        if not m or m.group(1) != ver:
+            drifts.append(
+                f"packaging/linux/yiwei.xml.in: <version>={m.group(1) if m else 'MISSING'} != {ver}"
+            )
+
+    if drifts:
+        print(f"[yiwei] FAIL: version parity gate failed (truth={ver}, {len(drifts)} drift(s)):", file=sys.stderr)
+        for item in drifts:
+            print("      " + item, file=sys.stderr)
+        return drifts
+
+    print(f"PASS  version parity gate: 9/9 version anchors aligned with CMakeLists.txt ({ver})")
+    return []
 
 
 def check_spdx_headers(repo_root: str = REPO_ROOT) -> list[str]:
@@ -792,6 +922,8 @@ def main(argv=None) -> int:
         gate_failures.append("production-orphan export gate")
     if check_spdx_headers(REPO_ROOT):
         gate_failures.append("SPDX-License-Identifier header gate")
+    if check_version_parity(REPO_ROOT):
+        gate_failures.append("version parity gate")
 
     if gate_failures:
         print(
