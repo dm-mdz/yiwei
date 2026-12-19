@@ -53,6 +53,7 @@
 
 #define WM_YW_TRAY_ICON (WM_APP + 0x20u)
 #define WM_YW_TRAY_IPC_WAKE (WM_APP + 0x21u)
+#define WM_YW_TRAY_RESYNC (WM_APP + 0x22u)
 
 #define YW__TIMER_RECONNECT_ID 10u
 #define YW__TIMER_RECONNECT_MS 3000u
@@ -60,8 +61,29 @@
 #ifndef WM_WTSSESSION_CHANGE
 #define WM_WTSSESSION_CHANGE 0x02B1u
 #endif
+#ifndef WTS_CONSOLE_CONNECT
+#define WTS_CONSOLE_CONNECT 0x1u
+#endif
+#ifndef WTS_REMOTE_CONNECT
+#define WTS_REMOTE_CONNECT 0x3u
+#endif
 #ifndef WTS_SESSION_LOCK
 #define WTS_SESSION_LOCK 0x7u
+#endif
+#ifndef WTS_SESSION_UNLOCK
+#define WTS_SESSION_UNLOCK 0x8u
+#endif
+#ifndef WM_POWERBROADCAST
+#define WM_POWERBROADCAST 0x0218u
+#endif
+#ifndef PBT_APMSUSPEND
+#define PBT_APMSUSPEND 0x0004u
+#endif
+#ifndef PBT_APMRESUMESUSPEND
+#define PBT_APMRESUMESUSPEND 0x0007u
+#endif
+#ifndef PBT_APMRESUMEAUTOMATIC
+#define PBT_APMRESUMEAUTOMATIC 0x0012u
 #endif
 
 typedef struct yw_tray_app
@@ -73,6 +95,7 @@ typedef struct yw_tray_app
   yw_win_tray_badge_et eCurBadge;
   int bCurTaskbarLight;
   int bReconnTimerOn;
+  int bResyncPending;
   yw_tray_relaunch_fsm_st stDaemonRelaunch;
   int bRecordingHk;
   int bAutostart;
@@ -262,8 +285,10 @@ static int yw__tray_rpc_ex(dm_io yw_tray_app_st *pstApp, dm_in uint16 u16Op, dm_
 {
   yw_shell_rpc_io_st stRpc;
   int iRc = DM_PLUG_ERR_NOT_CON;
+  int bWasOpen = 0;
 
   if ((NULL == pstApp) || (NULL == pstApp->pstIpc)) return DM_PLUG_ERR_NOT_CON;
+  bWasOpen = yw_win_pipe_is_open(&pstApp->stPipe);
   yw_win_pipe_disarm_wait(&pstApp->stPipe);
   memset(&stRpc, 0, sizeof(stRpc));
   stRpc.u16OpID = u16Op;
@@ -277,6 +302,13 @@ static int yw__tray_rpc_ex(dm_io yw_tray_app_st *pstApp, dm_in uint16 u16Op, dm_
   iRc = yw_shell_ipc_call(pstApp->pstIpc, &stRpc);
   if (NULL != puRespLen) *puRespLen = stRpc.uRespLen;
   if (NULL != pi32Status) *pi32Status = stRpc.i32RespStatus;
+  if ((0 == bWasOpen) && (DM_PLUG_OK == iRc) && (0 != yw_win_pipe_is_open(&pstApp->stPipe)) &&
+      ((uint16)YW_OP_IME_SYNC_SNAPSHOT != u16Op) && (0 == pstApp->bResyncPending) &&
+      (NULL != pstApp->hwndHost))
+  {
+    pstApp->bResyncPending = 1;
+    (void)PostMessageW(pstApp->hwndHost, WM_YW_TRAY_RESYNC, 0u, 0);
+  }
   yw__tray_rearm_pipe(pstApp);
   return iRc;
 }
@@ -322,6 +354,7 @@ static void yw__tray_sync_all(dm_io yw_tray_app_st *pstApp)
   int32 i32St = 0;
 
   if (NULL == pu8Resp) return;
+  pstApp->bResyncPending = 0;
   uReqLen = yw_shell_p1_enc_sync_snapshot(au8Req, sizeof(au8Req), (uint8)YW_CLIENT_OS_WINDOWS,
                                           (uint8)YW_CLIENT_ROLE_TRAY_PANEL,
                                           (uint64)GetCurrentProcessId());
@@ -1337,6 +1370,7 @@ static LRESULT CALLBACK yw__tray_host_proc(HWND hwnd, UINT uMsg, WPARAM wParam, 
       pstApp->hCurIcon = NULL;
     }
     yw__tray_update_icon(pstApp, 1);
+    if (NULL != pstApp->pstVoiceCoord) yw_win_voice_coord_rehook(pstApp->pstVoiceCoord);
     return 0;
   }
 
@@ -1403,6 +1437,13 @@ static LRESULT CALLBACK yw__tray_host_proc(HWND hwnd, UINT uMsg, WPARAM wParam, 
       yw__tray_rearm_pipe(pstApp);
     }
     return 0;
+  case WM_YW_TRAY_RESYNC:
+    if (NULL != pstApp)
+    {
+      pstApp->bResyncPending = 0;
+      yw__tray_sync_all(pstApp);
+    }
+    return 0;
   case WM_YW_VOICE_HK:
     if ((NULL != pstApp) && (NULL != pstApp->pstVoiceCoord))
       yw__tray_dispatch_hk_act(pstApp, yw_win_voice_coord_on_msg(pstApp->pstVoiceCoord, wParam, lParam));
@@ -1411,22 +1452,48 @@ static LRESULT CALLBACK yw__tray_host_proc(HWND hwnd, UINT uMsg, WPARAM wParam, 
     if (NULL != pstApp)
     {
       uint8 u8Side = (YW_WIN_MODK_RSHIFT == (uint8)wParam) ? YW_WIN_MODK_RSHIFT : YW_WIN_MODK_LSHIFT;
-      uint64 u64Dur = (lParam > 0) ? (uint64)lParam : 1u;
-      uint64 u64UpMs = GetTickCount64();
-      yw__tray_send_mod_ev(pstApp, u8Side, YW_WIN_MODA_DOWN,
-                           (u64UpMs > u64Dur) ? (u64UpMs - u64Dur) : 0u);
-      yw__tray_send_mod_ev(pstApp, u8Side, YW_WIN_MODA_UP, u64UpMs);
+      yw__tray_send_mod_ev(pstApp, u8Side, YW_WIN_MODA_TAP, GetTickCount64());
     }
     return 0;
   case WM_YW_VC_CAPS_DOWN:
     if (NULL != pstApp)
       yw__tray_send_mod_ev(pstApp, YW_WIN_MODK_CAPSLOCK, YW_WIN_MODA_DOWN, GetTickCount64());
     return 0;
-  case WM_WTSSESSION_CHANGE:
-    if ((NULL != pstApp) && (WTS_SESSION_LOCK == wParam) &&
-        (0 != yw__tray_is_voice_active(pstApp->stSnap.u8VoiceState)))
-      yw__tray_voice_stop(pstApp, (uint16)YW_OP_VOICE_CANCEL);
+  case WM_YW_VC_REHOOK_RES:
+    if ((NULL != pstApp) && (NULL != pstApp->pstVoiceCoord))
+      yw_win_voice_coord_on_rehook_result(pstApp->pstVoiceCoord, (0u != wParam) ? 1 : 0);
     return 0;
+  case WM_WTSSESSION_CHANGE:
+    if (NULL != pstApp)
+    {
+      if (WTS_SESSION_LOCK == wParam)
+      {
+        if (0 != yw__tray_is_voice_active(pstApp->stSnap.u8VoiceState))
+          yw__tray_voice_stop(pstApp, (uint16)YW_OP_VOICE_CANCEL);
+        if (NULL != pstApp->pstVoiceCoord) yw_win_voice_coord_reset_input_state(pstApp->pstVoiceCoord);
+      }
+      else if ((WTS_SESSION_UNLOCK == wParam) || (WTS_CONSOLE_CONNECT == wParam) ||
+               (WTS_REMOTE_CONNECT == wParam))
+      {
+        if (NULL != pstApp->pstVoiceCoord) yw_win_voice_coord_rehook(pstApp->pstVoiceCoord);
+      }
+    }
+    return 0;
+  case WM_POWERBROADCAST:
+    if (NULL != pstApp)
+    {
+      if (PBT_APMSUSPEND == wParam)
+      {
+        if (0 != yw__tray_is_voice_active(pstApp->stSnap.u8VoiceState))
+          yw__tray_voice_stop(pstApp, (uint16)YW_OP_VOICE_CANCEL);
+        if (NULL != pstApp->pstVoiceCoord) yw_win_voice_coord_reset_input_state(pstApp->pstVoiceCoord);
+      }
+      else if ((PBT_APMRESUMEAUTOMATIC == wParam) || (PBT_APMRESUMESUSPEND == wParam))
+      {
+        if (NULL != pstApp->pstVoiceCoord) yw_win_voice_coord_rehook(pstApp->pstVoiceCoord);
+      }
+    }
+    return TRUE;
   case WM_TIMER:
     if (NULL != pstApp)
     {
@@ -1446,6 +1513,10 @@ static LRESULT CALLBACK yw__tray_host_proc(HWND hwnd, UINT uMsg, WPARAM wParam, 
       else if ((YW_VOICE_HOLD_TIMER_ID == wParam) && (NULL != pstApp->pstVoiceCoord))
       {
         yw__tray_dispatch_hk_act(pstApp, yw_win_voice_coord_on_hold_timer(pstApp->pstVoiceCoord));
+      }
+      else if ((YW_VOICE_REHOOK_TIMER_ID == wParam) && (NULL != pstApp->pstVoiceCoord))
+      {
+        yw_win_voice_coord_on_rehook_timer(pstApp->pstVoiceCoord);
       }
     }
     return 0;

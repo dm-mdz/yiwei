@@ -42,6 +42,7 @@ typedef struct yw_win_pipe
   UINT uMsgWake;
   int bAsyncArmed;
   int bAsyncReadPending;
+  int bAsyncErr;
   uint8 au8AsyncBuf[YW_WIN_PIPE_PREFETCH_CAP];
   uint8 au8Prefetch[YW_WIN_PIPE_PREFETCH_CAP];
   size_t uPrefetchOff;

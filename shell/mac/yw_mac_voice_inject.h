@@ -61,6 +61,10 @@ size_t yw_mac_plan_synthetic_key_up_steps(uint16_t vk, CGEventFlags reqFlags,
                                           uint8_t physMaskBefore, uint8_t addedMask,
                                           uint8_t physMaskAtRelease,
                                           yw_mac_synth_event_step_st outSteps[_Nullable 6]);
+/* YW_TEST_HOOK */
+size_t yw_mac_plan_synthetic_hid_cleanup_steps(uint8_t physMaskBefore, uint8_t addedMask,
+                                               uint8_t hidMaskAfterRelease,
+                                               yw_mac_synth_event_step_st outSteps[_Nullable 4]);
 
 /* 低层 CGEvent 发射器钩子（仅测试注入，nil 时走真实 CGEventPost(kCGSessionEventTap, ev)） */
 typedef void (^YWMacSynthCgEmitBlock)(CGEventTapLocation tap, CGEventRef ev);

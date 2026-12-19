@@ -19,9 +19,11 @@
 static const int64_t kYWSyntheticEventUserData = 0x595753594E544831LL; /* 'YWSYNTH1' */
 static const uint64_t kYWAxPromptThrottleMs = 30000u;
 static const CGEventTapLocation kYWSynthKeyPostTap = kCGSessionEventTap;
-static const int64_t kYWSynthModInFlightGraceMs = 40;
+static const int64_t kYWSynthModHidRecheckMs = 15;
+static const int64_t kYWSynthModInFlightGraceMs = 40; /* 15ms 二次复检 + 25ms 尾部保护 */
 
 static _Atomic int32_t g_synthModInFlightCount = 0;
+static _Atomic int32_t g_synthModHoldCount[4] = {0, 0, 0, 0};
 static YWMacSynthCgEmitBlock g_synthCgEmitterForTesting = nil;
 static NSNumber *g_physModMaskOverrideForTesting = nil;
 static NSNumber *g_axTrustedOverrideForTesting = nil;
@@ -538,17 +540,16 @@ size_t yw_mac_plan_synthetic_key_up_steps(uint16_t vk, CGEventFlags reqFlags,
   }
   count++;
 
+  /* YW-107：对 addedMask 内所有由一苇按下的左修饰键 100% 无条件逆序成对释放，
+   * 严禁因 HIDSystemState 被跨进程事件升格污染而跳过释放；
+   * releaseMask 以 (physMaskAtRelease | addedMask) 起算，每步清除对应 bit，
+   * 最终收敛为 (physMaskAtRelease & ~addedMask)，同步保留窗口内用户新按的其他物理修饰键。 */
   uint8_t releaseMask = (uint8_t)(physMaskAtRelease | addedMask);
   for (int i = 3; i >= 0; i--)
   {
     uint8_t bit = kYWModClasses[i].leftBit;
     if ((addedMask & bit) == 0u)
     {
-      continue;
-    }
-    if ((physMaskAtRelease & bit) != 0u)
-    {
-      /* 用户在 holdMs 窗口内物理按下了该左修饰键，跳过其 up 避免误抬物理键 */
       continue;
     }
     releaseMask = (uint8_t)(releaseMask & (uint8_t)(~bit));
@@ -562,6 +563,80 @@ size_t yw_mac_plan_synthetic_key_up_steps(uint16_t vk, CGEventFlags reqFlags,
     count++;
   }
   return count;
+}
+
+size_t yw_mac_plan_synthetic_hid_cleanup_steps(uint8_t physMaskBefore, uint8_t addedMask,
+                                               uint8_t hidMaskAfterRelease,
+                                               yw_mac_synth_event_step_st outSteps[_Nullable 4])
+{
+  /* 仅针对：原本物理未按 (~physMaskBefore) + 本次由一苇按下 (addedMask) +
+   * 释放时仍在 HIDSystemState 残留 (hidMaskAfterRelease) 的修饰键生成逆序清理步骤。 */
+  uint8_t escalatedMask =
+      (uint8_t)(addedMask & (uint8_t)(~physMaskBefore) & hidMaskAfterRelease);
+  if (escalatedMask == YWMacPhysModNone)
+  {
+    return 0u;
+  }
+
+  size_t count = 0u;
+  uint8_t cleanMask = hidMaskAfterRelease;
+  for (int i = 3; i >= 0; i--)
+  {
+    uint8_t bit = kYWModClasses[i].leftBit;
+    if ((escalatedMask & bit) == 0u)
+    {
+      continue;
+    }
+    cleanMask = (uint8_t)(cleanMask & (uint8_t)(~bit));
+    if (outSteps != NULL && count < 4u)
+    {
+      outSteps[count].type = kCGEventFlagsChanged;
+      outSteps[count].vk = kYWModClasses[i].leftVk;
+      outSteps[count].keyDown = NO;
+      outSteps[count].flags = yw_mac_cg_flags_from_mod_mask(cleanMask);
+    }
+    count++;
+  }
+  return count;
+}
+
+static void yw_mac_synth_mod_hold_retain(uint8_t addedMask)
+{
+  for (size_t i = 0u; i < 4u; i++)
+  {
+    if ((addedMask & kYWModClasses[i].leftBit) != 0u)
+    {
+      atomic_fetch_add(&g_synthModHoldCount[i], 1);
+    }
+  }
+}
+
+static void yw_mac_synth_mod_hold_release(uint8_t addedMask)
+{
+  for (size_t i = 0u; i < 4u; i++)
+  {
+    if ((addedMask & kYWModClasses[i].leftBit) != 0u)
+    {
+      int32_t prev = atomic_fetch_sub(&g_synthModHoldCount[i], 1);
+      if (prev <= 0)
+      {
+        atomic_store(&g_synthModHoldCount[i], 0);
+      }
+    }
+  }
+}
+
+static uint8_t yw_mac_synth_mod_currently_held_mask(void)
+{
+  uint8_t mask = YWMacPhysModNone;
+  for (size_t i = 0u; i < 4u; i++)
+  {
+    if (atomic_load(&g_synthModHoldCount[i]) > 0)
+    {
+      mask |= kYWModClasses[i].leftBit;
+    }
+  }
+  return mask;
 }
 
 BOOL yw_mac_is_synthetic_key_in_flight(void)
@@ -578,7 +653,7 @@ void yw_mac_set_synthetic_cg_emitter_for_testing(YWMacSynthCgEmitBlock _Nullable
   g_axTrustedOverrideForTesting = axTrustedOverride;
 }
 
-static void yw_mac_emit_synth_steps(CGEventSourceRef _Nullable src,
+static void yw_mac_emit_synth_steps(CGEventSourceRef _Nullable src, CGEventTapLocation tap,
                                     const yw_mac_synth_event_step_st *steps, size_t count)
 {
   YWMacSynthCgEmitBlock emitter = g_synthCgEmitterForTesting;
@@ -590,15 +665,16 @@ static void yw_mac_emit_synth_steps(CGEventSourceRef _Nullable src,
     {
       continue;
     }
+    CGEventSetType(ev, steps[i].type);
     CGEventSetIntegerValueField(ev, kCGEventSourceUserData, kYWSyntheticEventUserData);
     CGEventSetFlags(ev, steps[i].flags);
     if (emitter != nil)
     {
-      emitter(kYWSynthKeyPostTap, ev);
+      emitter(tap, ev);
     }
     else
     {
-      CGEventPost(kYWSynthKeyPostTap, ev);
+      CGEventPost(tap, ev);
     }
     CFRelease(ev);
   }
@@ -651,6 +727,7 @@ BOOL yw_mac_post_synthetic_key_hold(uint16_t vk, CGEventFlags flags, int64_t upD
   if (addedMask != YWMacPhysModNone)
   {
     atomic_fetch_add(&g_synthModInFlightCount, 1);
+    yw_mac_synth_mod_hold_retain(addedMask);
   }
 
   CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
@@ -658,31 +735,90 @@ BOOL yw_mac_post_synthetic_key_hold(uint16_t vk, CGEventFlags flags, int64_t upD
   {
     CGEventSourceSetUserData(src, kYWSyntheticEventUserData);
   }
-  yw_mac_emit_synth_steps(src, downSteps, downCount);
+  yw_mac_emit_synth_steps(src, kYWSynthKeyPostTap, downSteps, downCount);
 
   int64_t holdMs = (upDelayMs > 0) ? upDelayMs : 12;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, holdMs * (int64_t)NSEC_PER_MSEC),
                  dispatch_get_main_queue(), ^{
                    uint8_t physAtRelease = yw_mac_read_hid_phys_mod_mask();
+                   if (addedMask != YWMacPhysModNone)
+                   {
+                     yw_mac_synth_mod_hold_release(addedMask);
+                   }
                    yw_mac_synth_event_step_st upSteps[6];
                    size_t upCount = yw_mac_plan_synthetic_key_up_steps(
                        vk, flags, physBefore, addedMask, physAtRelease, upSteps);
-                   yw_mac_emit_synth_steps(src, upSteps, upCount);
+                   yw_mac_emit_synth_steps(src, kYWSynthKeyPostTap, upSteps, upCount);
+
+                   /* YW-107 策略 2（阶段 1）：若 hold 窗内发生跨进程 HID 升格，立刻向
+                    * kCGHIDEventTap 补发带 userData 标记的 FlagsChanged(up) 清零 HIDSystemState */
+                   if (addedMask != YWMacPhysModNone)
+                   {
+                     uint8_t activeOtherHold = yw_mac_synth_mod_currently_held_mask();
+                     uint8_t eligibleMask = (uint8_t)(addedMask & (uint8_t)(~activeOtherHold));
+                     yw_mac_synth_event_step_st hidSteps[4];
+                     size_t hidCount = yw_mac_plan_synthetic_hid_cleanup_steps(
+                         physBefore, eligibleMask, physAtRelease, hidSteps);
+                     if (hidCount > 0u)
+                     {
+                       yw_mac_voice_trace(
+                           "[orb] synth mod HID escalation cleanup phase=1 added=0x%x hid=0x%x "
+                           "steps=%zu",
+                           (unsigned)eligibleMask, (unsigned)physAtRelease, hidCount);
+                       yw_mac_emit_synth_steps(src, kCGHIDEventTap, hidSteps, hidCount);
+                     }
+                   }
+
                    if (src != NULL)
                    {
                      CFRelease(src);
                    }
+
                    if (addedMask != YWMacPhysModNone)
                    {
+                     /* YW-107 策略 2（阶段 2）：+15ms 二次复检封死 IPC 晚到升格竞态，
+                      * 剩余 25ms 后递减 inFlight（总宽限严格保持 40ms，且全程屏蔽 IMKit 重入） */
+                     int64_t tailGraceMs = kYWSynthModInFlightGraceMs - kYWSynthModHidRecheckMs;
                      dispatch_after(
                          dispatch_time(DISPATCH_TIME_NOW,
-                                       kYWSynthModInFlightGraceMs * (int64_t)NSEC_PER_MSEC),
+                                       kYWSynthModHidRecheckMs * (int64_t)NSEC_PER_MSEC),
                          dispatch_get_main_queue(), ^{
-                           int32_t prev = atomic_fetch_sub(&g_synthModInFlightCount, 1);
-                           if (prev <= 0)
+                           uint8_t activeHold = yw_mac_synth_mod_currently_held_mask();
+                           uint8_t recheckMask = (uint8_t)(addedMask & (uint8_t)(~activeHold));
+                           uint8_t hidNow = yw_mac_read_hid_phys_mod_mask();
+                           yw_mac_synth_event_step_st recheckSteps[4];
+                           size_t recheckCount = yw_mac_plan_synthetic_hid_cleanup_steps(
+                               physBefore, recheckMask, hidNow, recheckSteps);
+                           if (recheckCount > 0u)
                            {
-                             atomic_store(&g_synthModInFlightCount, 0);
+                             yw_mac_voice_trace(
+                                 "[orb] synth mod HID escalation cleanup phase=2 added=0x%x "
+                                 "hid=0x%x steps=%zu",
+                                 (unsigned)recheckMask, (unsigned)hidNow, recheckCount);
+                             CGEventSourceRef cleanSrc =
+                                 CGEventSourceCreate(kCGEventSourceStatePrivate);
+                             if (cleanSrc != NULL)
+                             {
+                               CGEventSourceSetUserData(cleanSrc, kYWSyntheticEventUserData);
+                             }
+                             yw_mac_emit_synth_steps(cleanSrc, kCGHIDEventTap, recheckSteps,
+                                                     recheckCount);
+                             if (cleanSrc != NULL)
+                             {
+                               CFRelease(cleanSrc);
+                             }
                            }
+
+                           dispatch_after(
+                               dispatch_time(DISPATCH_TIME_NOW,
+                                             tailGraceMs * (int64_t)NSEC_PER_MSEC),
+                               dispatch_get_main_queue(), ^{
+                                 int32_t prev = atomic_fetch_sub(&g_synthModInFlightCount, 1);
+                                 if (prev <= 0)
+                                 {
+                                   atomic_store(&g_synthModInFlightCount, 0);
+                                 }
+                               });
                          });
                    }
                  });

@@ -209,6 +209,18 @@ static uint8 yw__ime_role_get(dm_in const yw_sc_ime_t *pstSc, dm_in dm_conn_id_t
   return (uint8)YW_CLIENT_ROLE_IME_SHELL;
 }
 
+static void yw__ime_sub_shell_topics(dm_in const yw_sc_ime_t *pstSc, dm_in dm_conn_id_t u64ConnID)
+{
+  if ((uint8)YW_CLIENT_ROLE_IME_SHELL == yw__ime_role_get(pstSc, u64ConnID))
+  {
+    /* 幂等补订 IME_SHELL 语言/配置/语音广播，失焦绝不退订，仅断连由 dm_link 自动清理 */
+    (void)dm_link_sub(u64ConnID, YW_TOPIC_IME_LANG_CHANGED);
+    (void)dm_link_sub(u64ConnID, YW_TOPIC_CONFIG_CHANGED);
+    (void)dm_link_sub(u64ConnID, YW_TOPIC_VOICE_STATE);
+  }
+  return;
+}
+
 static int yw__ime_enqueue(dm_io yw_sc_ime_t *pstSc, dm_in const yw_ime_job_st *pstJob)
 {
   int iRc = DM_SUCCESS;
@@ -437,7 +449,8 @@ static void yw__ime_publish_lang(dm_in yw_lang_et eLang, dm_in uint64 u64Seq,
   return;
 }
 
-static void yw__ime_send_page_resp(dm_in const yw_ime_done_st *pstDone)
+static void yw__ime_send_page_resp(dm_in const yw_sc_ime_t *pstSc,
+                                   dm_in const yw_ime_done_st *pstDone)
 {
   uint8 au8Buf[YW__IME_RESP_BUF_MAX];
   dm_tlv_wr_st stWr;
@@ -491,6 +504,7 @@ static void yw__ime_send_page_resp(dm_in const yw_ime_done_st *pstDone)
   }
 
   (void)dm_tlv_put_u8(&stWr, YW_T_HANDLED, (DM_TRUE == pstDone->stPage.bHandled) ? 1u : 0u);
+  (void)dm_tlv_put_u8(&stWr, YW_T_LANG, (uint8)yw_ime_state_lang_get(pstSc->pstImeState, NULL));
   if ('\0' != pstDone->stPage.acCommit[0])
   {
     (void)dm_tlv_put_str(&stWr, YW_T_COMMIT_TEXT, pstDone->stPage.acCommit);
@@ -541,7 +555,7 @@ static void yw__ime_drain_outq(dm_io yw_sc_ime_t *pstSc, dm_in bool_t bSendRespo
     pstSc->bInMaint = stDone.bInMaint;
     if (DM_TRUE == bSendResponses)
     {
-      yw__ime_send_page_resp(&stDone);
+      yw__ime_send_page_resp(pstSc, &stDone);
     }
   }
   return;
@@ -656,6 +670,7 @@ static int yw__ime_on_key_event(dm_io void *pvArg)
   if (0u != (u8Flags & 1u))
   {
     (void)dm_tlv_put_u8(&stWr, YW_T_HANDLED, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_LANG, (uint8)yw_ime_state_lang_get(pstSc->pstImeState, NULL));
     yw_sc_reply_tlv(pstMsg->u64ConnID, pstMsg->u32Seq, DM_SUCCESS, &stWr);
     return DM_SUCCESS;
   }
@@ -669,28 +684,57 @@ static int yw__ime_on_key_event(dm_io void *pvArg)
     return DM_SUCCESS;
   }
 
+  /* 正常非密码框按键到达且服务端焦点失步时自愈焦点与广播订阅，不破坏密码框安全不变量 */
+  if ((0u != u64Sid) && (0u == (u8Flags & 2u)) &&
+      ((0u == pstSc->u64FocusedSession) || (pstSc->u64FocusedSession != u64Sid) ||
+       (pstSc->u64FocusedConn != pstMsg->u64ConnID)))
+  {
+    if ((0u != pstSc->u64FocusedSession) && (pstSc->u64FocusedSession != u64Sid) &&
+        (DM_TRUE == pstSc->bHasPreedit))
+    {
+      memset(&stJob, 0, sizeof(stJob));
+      stJob.eKind = YW_IME_JOB_CLEAR;
+      (void)yw__ime_enqueue(pstSc, &stJob);
+      pstSc->bHasPreedit = DM_FALSE;
+    }
+    pstSc->u64FocusedSession = u64Sid;
+    pstSc->u64FocusedConn = pstMsg->u64ConnID;
+    pstSc->bFocusedSecure = DM_FALSE;
+    (void)yw_ime_state_set_focus(pstSc->pstImeState, u64Sid, DM_FALSE);
+    if (NULL != pstSc->pfOnFocus)
+    {
+      pstSc->pfOnFocus(u64Sid, DM_TRUE, DM_FALSE, pstSc->pvVoiceUser);
+    }
+    yw__ime_sub_shell_topics(pstSc, pstMsg->u64ConnID);
+  }
+
   yw_ime_state_on_any_key(pstSc->pstImeState, u32Mods);
   if (NULL != pstSc->pfOnKey)
   {
     pstSc->pfOnKey(u64Sid, pstSc->pvVoiceUser);
   }
-  if (YW_LANG_EN == yw_ime_state_lang_get(pstSc->pstImeState, NULL))
   {
-    (void)dm_tlv_put_u8(&stWr, YW_T_HANDLED, 0u);
-    yw_sc_reply_tlv(pstMsg->u64ConnID, pstMsg->u32Seq, DM_SUCCESS, &stWr);
-    return DM_SUCCESS;
-  }
+    yw_lang_et eCurLang = yw_ime_state_lang_get(pstSc->pstImeState, NULL);
+    if (YW_LANG_EN == eCurLang)
+    {
+      (void)dm_tlv_put_u8(&stWr, YW_T_HANDLED, 0u);
+      (void)dm_tlv_put_u8(&stWr, YW_T_LANG, (uint8)eCurLang);
+      yw_sc_reply_tlv(pstMsg->u64ConnID, pstMsg->u32Seq, DM_SUCCESS, &stWr);
+      return DM_SUCCESS;
+    }
 
-  if (DM_TRUE == yw_ime_state_combo_clears_preedit(u32Mods, pstSc->bHasPreedit))
-  {
-    memset(&stJob, 0, sizeof(stJob));
-    stJob.eKind = YW_IME_JOB_CLEAR;
-    (void)yw__ime_enqueue(pstSc, &stJob);
-    pstSc->bHasPreedit = DM_FALSE;
-    (void)dm_tlv_put_u8(&stWr, YW_T_HANDLED, 0u);
-    (void)dm_tlv_put_u8(&stWr, YW_T_CAND_CLEAR, 1u);
-    yw_sc_reply_tlv(pstMsg->u64ConnID, pstMsg->u32Seq, DM_SUCCESS, &stWr);
-    return DM_SUCCESS;
+    if (DM_TRUE == yw_ime_state_combo_clears_preedit(u32Mods, pstSc->bHasPreedit))
+    {
+      memset(&stJob, 0, sizeof(stJob));
+      stJob.eKind = YW_IME_JOB_CLEAR;
+      (void)yw__ime_enqueue(pstSc, &stJob);
+      pstSc->bHasPreedit = DM_FALSE;
+      (void)dm_tlv_put_u8(&stWr, YW_T_HANDLED, 0u);
+      (void)dm_tlv_put_u8(&stWr, YW_T_CAND_CLEAR, 1u);
+      (void)dm_tlv_put_u8(&stWr, YW_T_LANG, (uint8)eCurLang);
+      yw_sc_reply_tlv(pstMsg->u64ConnID, pstMsg->u32Seq, DM_SUCCESS, &stWr);
+      return DM_SUCCESS;
+    }
   }
 
   memset(&stJob, 0, sizeof(stJob));
@@ -978,11 +1022,9 @@ static int yw__ime_on_focus_changed(dm_io void *pvArg)
     pstSc->pfOnFocus(u64Sid, (0u != u8Gain) ? DM_TRUE : DM_FALSE,
                      (0u != u8Secure) ? DM_TRUE : DM_FALSE, pstSc->pvVoiceUser);
   }
-  if ((0u != u8Gain) &&
-      ((uint8)YW_CLIENT_ROLE_IME_SHELL == yw__ime_role_get(pstSc, pstMsg->u64ConnID)))
+  if (0u != u8Gain)
   {
-    /* 保持 IME_SHELL 订阅 YW_TOPIC_VOICE_STATE，失焦绝不退订，仅断连由 dm_link 自动清理 */
-    (void)dm_link_sub(pstMsg->u64ConnID, YW_TOPIC_VOICE_STATE);
+    yw__ime_sub_shell_topics(pstSc, pstMsg->u64ConnID);
   }
 
   memset(&stJob, 0, sizeof(stJob));

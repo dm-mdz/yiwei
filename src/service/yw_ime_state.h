@@ -39,7 +39,8 @@ typedef enum yw_mod_act
 {
   YW_MODA_DOWN = 1,
   YW_MODA_UP = 2,
-  YW_MODA_CANCEL = 3
+  YW_MODA_CANCEL = 3,
+  YW_MODA_TAP = 4
 } yw_mod_act_et;
 
 /* 修饰键事件输入 */

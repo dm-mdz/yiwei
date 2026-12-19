@@ -54,6 +54,10 @@ typedef struct yw_tsf_svc
 
   uint64 u64SessionID;
   uint8 u8Lang;
+  int bConnSynced;
+  int bFocusSynced;
+  int bSyncedFocusGain;
+  int bSyncedSecure;
   int bFocused;
   int bSecureField;
   int bImeDisabled;

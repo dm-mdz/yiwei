@@ -87,6 +87,7 @@ typedef struct yw_shell_p1_cand_page
   char acPreedit[256];
   char aacCand[YW_IPC_CAND_MAX][128];
   uint8 au8Kind[YW_IPC_CAND_MAX];
+  uint8 u8Lang;
 } yw_shell_p1_cand_page_st;
 
 typedef struct yw_shell_p1_mod_resp

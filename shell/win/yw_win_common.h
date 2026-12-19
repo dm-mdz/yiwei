@@ -51,6 +51,7 @@ extern "C"
 #define YW_WIN_MODA_DOWN 1u
 #define YW_WIN_MODA_UP 2u
 #define YW_WIN_MODA_CANCEL 3u
+#define YW_WIN_MODA_TAP 4u
 
 /* Shift 单击中英切换最大按下时长（与守护端 500ms 窗口同源） */
 #define YW_WIN_SHIFT_TAP_MAX_MS 500u

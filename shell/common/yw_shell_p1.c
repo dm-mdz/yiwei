@@ -708,6 +708,12 @@ int yw_shell_p1_decode_cand_page(dm_in const uint8 *pu8Buf, dm_in size_t uLen,
         u8KindCnt++;
       }
       break;
+    case YW_T_LANG:
+      if (1 != dm_tlv_as_u8(&stItem, &pstOut->u8Lang))
+      {
+        return -1;
+      }
+      break;
     default:
       break;
     }

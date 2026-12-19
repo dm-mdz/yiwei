@@ -75,6 +75,7 @@ typedef struct yw_ipc_ctx
   dm_conn_id_t u64ImeConn;
   dm_conn_id_t u64TrayConn;
   dm_conn_id_t u64DropConn;
+  dm_conn_id_t u64HealConn;
   uint32 u32Stage;
   bool_t bStarted;
   uint32 u32LastPageGen;
@@ -83,6 +84,10 @@ typedef struct yw_ipc_ctx
   uint8 u8LastNotifyShowCap;
   uint8 u8LastNotifyCandClear;
   char acLastNotifyCommit[64];
+  uint32 u32DropLangNotifyCnt;
+  uint8 u8DropLastNotifyLang;
+  uint32 u32HealLangNotifyCnt;
+  uint8 u8HealLastNotifyLang;
   uint32 u32CfgNotifyCnt;
   uint8 u8LastNotifyHasAsrModel;
   char acLastNotifyAsrModel[64];
@@ -157,6 +162,16 @@ static void on_notify_lang(void *pvArg)
       {
         (void)dm_tlv_as_cstr(&stIt, pstC->acLastNotifyCommit, sizeof(pstC->acLastNotifyCommit));
       }
+    }
+    if (pstM->u64ConnID == pstC->u64DropConn)
+    {
+      pstC->u32DropLangNotifyCnt++;
+      pstC->u8DropLastNotifyLang = pstC->u8LastNotifyLang;
+    }
+    else if (pstM->u64ConnID == pstC->u64HealConn)
+    {
+      pstC->u32HealLangNotifyCnt++;
+      pstC->u8HealLastNotifyLang = pstC->u8LastNotifyLang;
     }
   }
 }
@@ -338,6 +353,8 @@ static void on_step_resp(const dm_link_resp_st *pstResp, void *pvUser)
   dm_tlv_rd_st stRd;
   dm_tlv_item_st stIt;
   char acCommit[256] = "";
+  char acPreedit[64] = "";
+  uint8 u8Handled = 0u;
   uint8 u8Lang = 0u;
   uint8 u8HasLang = 0u;
   uint8 u8ShowCap = 0u;
@@ -359,6 +376,14 @@ static void on_step_resp(const dm_link_resp_st *pstResp, void *pvUser)
     if (YW_T_COMMIT_TEXT == stIt.u16Tag)
     {
       (void)dm_tlv_as_cstr(&stIt, acCommit, sizeof(acCommit));
+    }
+    else if (YW_T_PREEDIT == stIt.u16Tag)
+    {
+      (void)dm_tlv_as_cstr(&stIt, acPreedit, sizeof(acPreedit));
+    }
+    else if (YW_T_HANDLED == stIt.u16Tag)
+    {
+      (void)dm_tlv_as_u8(&stIt, &u8Handled);
     }
     else if (YW_T_PAGE_GEN == stIt.u16Tag)
     {
@@ -668,6 +693,124 @@ static void on_step_resp(const dm_link_resp_st *pstResp, void *pvUser)
   case 64u:
     t_check("L1-B1-01: SETTINGS_UPDATE ASR_MODEL invalid value -> DM_INVALID",
             DM_INVALID == pstResp->i32Status);
+    break;
+  /* TC-108-06: 全局 YW_MODA_TAP 含预编辑原码上屏与连续打字无竞态 */
+  case 65u:
+  case 66u:
+    t_check("TC-108-06: ZH key n/i returns YW_T_LANG=ZH",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8Handled) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_ZH == u8Lang));
+    break;
+  case 67u:
+    t_check("TC-108-06: global MOD(sid=0) LSHIFT TAP commits raw 'ni' + switches EN + SHOW_CAP=1",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_EN == u8Lang) && (1u == u8ShowCap) && (1u == u8CandClear) &&
+                (0 == strcmp(acCommit, "ni")));
+    break;
+  case 68u:
+    t_check("TC-108-06: EN KEY_EVENT returns YW_T_LANG=EN + TAP broadcast COMMIT='ni'",
+            (DM_SUCCESS == pstResp->i32Status) && (0u == u8Handled) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_EN == u8Lang) && ((uint8)YW_LANG_EN == pstC->u8LastNotifyLang) &&
+                (0 == strcmp(pstC->acLastNotifyCommit, "ni")) &&
+                (1u == pstC->u8LastNotifyCandClear) && (1u == pstC->u8LastNotifyShowCap));
+    break;
+  case 69u:
+    t_check("TC-108-06: global MOD CAPSLOCK+TAP -> DM_INVALID", DM_INVALID == pstResp->i32Status);
+    break;
+  case 70u:
+    t_check("TC-108-06: arm LSHIFT DOWN before interleaved typing",
+            DM_SUCCESS == pstResp->i32Status);
+    break;
+  case 71u:
+    t_check("TC-108-06: interleaved typing KEY_EVENT in EN returns YW_T_LANG=EN",
+            (DM_SUCCESS == pstResp->i32Status) && (0u == u8Handled) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_EN == u8Lang));
+    break;
+  case 72u:
+    t_check("TC-108-06: atomic RSHIFT TAP after interleaved typing switches EN->ZH without race",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_ZH == u8Lang) && (1u == u8ShowCap));
+    break;
+  case 73u:
+    t_check("TC-108-06: ZH key after TAP returns HANDLED=1 + YW_T_LANG=ZH",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8Handled) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_ZH == u8Lang));
+    break;
+  case 74u:
+    t_check("TC-108-06: combo clear preedit returns HANDLED=0 + CAND_CLEAR=1 + YW_T_LANG=ZH",
+            (DM_SUCCESS == pstResp->i32Status) && (0u == u8Handled) && (1u == u8CandClear) &&
+                (1u == u8HasLang) && ((uint8)YW_LANG_ZH == u8Lang) &&
+                (0u == pstC->u32DropLangNotifyCnt) && (0u == pstC->u32HealLangNotifyCnt));
+    break;
+  /* TC-108-07: 直发 FOCUS_CHANGED 自动订阅、失焦后 KEY_EVENT 自愈焦点/订阅与密码框硬拒 */
+  case 75u:
+    t_check("TC-108-07: direct FOCUS_CHANGED(1,0) without SYNC_SNAPSHOT ok",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_ZH == u8Lang));
+    break;
+  case 76u:
+    t_check("TC-108-07: global TAP toggles ZH->EN for FOCUS_CHANGED conn",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_EN == u8Lang) && (1u == u8ShowCap));
+    break;
+  case 77u:
+    t_check("TC-108-07: direct FOCUS_CHANGED(1,0) auto-subscribed LANG_CHANGED + KEY YW_T_LANG=EN",
+            (DM_SUCCESS == pstResp->i32Status) && (0u == u8Handled) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_EN == u8Lang) && (pstC->u32DropLangNotifyCnt >= 1u) &&
+                ((uint8)YW_LANG_EN == pstC->u8DropLastNotifyLang));
+    break;
+  case 78u:
+    t_check("TC-108-07: FOCUS_CHANGED gain=0 clears focus", DM_SUCCESS == pstResp->i32Status);
+    break;
+  case 79u:
+    t_check("TC-108-07: unfocused global TAP before typing stays NO-OP",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_EN == u8Lang) && (0u == u8ShowCap));
+    break;
+  case 80u:
+    t_check("TC-108-07: normal KEY_EVENT on fresh conn heals focus + returns YW_T_LANG=EN",
+            (DM_SUCCESS == pstResp->i32Status) && (0u == u8Handled) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_EN == u8Lang) && (0u == pstC->u32HealLangNotifyCnt));
+    break;
+  case 81u:
+    t_check("TC-108-07: global TAP works after KEY_EVENT focus self-heal (EN->ZH)",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_ZH == u8Lang) && (1u == u8ShowCap));
+    break;
+  case 82u:
+    t_check("TC-108-07: KEY_EVENT self-heal auto-subscribed LANG_CHANGED + ZH key YW_T_LANG=ZH",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8Handled) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_ZH == u8Lang) && (pstC->u32HealLangNotifyCnt >= 1u) &&
+                ((uint8)YW_LANG_ZH == pstC->u8HealLastNotifyLang) &&
+                (0 == strcmp(acPreedit, "n")));
+    break;
+  case 83u:
+    t_check("TC-108-07(P2-2): cross-session KEY_EVENT self-heal clears old preedit ('a', not 'na')",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8Handled) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_ZH == u8Lang) && (0 == strcmp(acPreedit, "a")));
+    break;
+  case 84u:
+    t_check("TC-108-07: FOCUS_CHANGED secure=1 marks session secure",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_ZH == u8Lang));
+    break;
+  case 85u:
+    t_check("TC-108-07: KEY_EVENT(secure=0) on secure session rejected -> YW_ERR_SECURE_FIELD",
+            YW_ERR_SECURE_FIELD == pstResp->i32Status);
+    break;
+  case 86u:
+    t_check("TC-108-07: global TAP stays NO-OP in secure field after rejected KEY_EVENT",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_ZH == u8Lang) && (0u == u8ShowCap));
+    break;
+  case 87u:
+    t_check("TC-108-07: KEY_EVENT(secure=1) on new session rejected -> YW_ERR_SECURE_FIELD",
+            YW_ERR_SECURE_FIELD == pstResp->i32Status);
+    break;
+  case 88u:
+    t_check("TC-108-07: restore normal FOCUS_CHANGED on IME_SHELL",
+            (DM_SUCCESS == pstResp->i32Status) && (1u == u8HasLang) &&
+                ((uint8)YW_LANG_ZH == u8Lang));
     break;
   default:
     break;
@@ -1045,8 +1188,194 @@ static void step_next(yw_ipc_ctx_st *pstC)
     send_req(pstC->u64TrayConn, YW_OP_SETTINGS_UPDATE, YW_SUBOP_SETTINGS_ASR_MODEL, au8Buf,
              (uint32)dm_tlv_wr_len(&stWr), on_step_resp, pstC);
     break;
+  /* TC-108-06: 全局 YW_MODA_TAP 含预编辑原码上屏与连续打字无竞态 */
   case 65u:
-    /* P1-3: 第 3 条客户端中途断连测试 */
+  case 66u:
+  {
+    const char *pcNi = "ni";
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 1u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, (uint32)(uint8)pcNi[pstC->u32Stage - 65u]);
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, 0u);
+    send_req(pstC->u64ImeConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  }
+  case 67u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_KEY, YW_MODK_LSHIFT);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_ACTION, YW_MODA_TAP);
+    (void)dm_tlv_put_u64(&stWr, YW_T_MONO_MS, 6000u);
+    send_req(pstC->u64TrayConn, YW_OP_IME_MOD_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 68u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 1u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, 'a');
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, 0u);
+    send_req(pstC->u64ImeConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 69u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_KEY, YW_MODK_CAPSLOCK);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_ACTION, YW_MODA_TAP);
+    (void)dm_tlv_put_u64(&stWr, YW_T_MONO_MS, 6050u);
+    send_req(pstC->u64TrayConn, YW_OP_IME_MOD_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 70u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_KEY, YW_MODK_LSHIFT);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_ACTION, YW_MODA_DOWN);
+    (void)dm_tlv_put_u64(&stWr, YW_T_MONO_MS, 6100u);
+    send_req(pstC->u64TrayConn, YW_OP_IME_MOD_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 71u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 1u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, 'x');
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, 0u);
+    send_req(pstC->u64ImeConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 72u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_KEY, YW_MODK_RSHIFT);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_ACTION, YW_MODA_TAP);
+    (void)dm_tlv_put_u64(&stWr, YW_T_MONO_MS, 6120u);
+    send_req(pstC->u64TrayConn, YW_OP_IME_MOD_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 73u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 1u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, 'n');
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, 0u);
+    send_req(pstC->u64ImeConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 74u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 1u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, 'c');
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, YW_MOD_CTRL);
+    send_req(pstC->u64ImeConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  /* TC-108-07: 直发 FOCUS_CHANGED 自动订阅、失焦后 KEY_EVENT 自愈焦点/订阅与密码框硬拒 */
+  case 75u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 77u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_FOCUS_GAIN, 1u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_SECURE_FIELD, 0u);
+    send_req(pstC->u64DropConn, YW_OP_IME_FOCUS_CHANGED, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 76u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_KEY, YW_MODK_LSHIFT);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_ACTION, YW_MODA_TAP);
+    (void)dm_tlv_put_u64(&stWr, YW_T_MONO_MS, 7000u);
+    send_req(pstC->u64TrayConn, YW_OP_IME_MOD_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 77u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 77u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, 'a');
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, 0u);
+    send_req(pstC->u64DropConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 78u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 77u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_FOCUS_GAIN, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_SECURE_FIELD, 0u);
+    send_req(pstC->u64DropConn, YW_OP_IME_FOCUS_CHANGED, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 79u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_KEY, YW_MODK_LSHIFT);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_ACTION, YW_MODA_TAP);
+    (void)dm_tlv_put_u64(&stWr, YW_T_MONO_MS, 7100u);
+    send_req(pstC->u64TrayConn, YW_OP_IME_MOD_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 80u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 88u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, 'a');
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_SECURE_FIELD, 0u);
+    send_req(pstC->u64HealConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 81u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_KEY, YW_MODK_LSHIFT);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_ACTION, YW_MODA_TAP);
+    (void)dm_tlv_put_u64(&stWr, YW_T_MONO_MS, 7200u);
+    send_req(pstC->u64TrayConn, YW_OP_IME_MOD_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 82u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 88u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, 'n');
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_SECURE_FIELD, 0u);
+    send_req(pstC->u64HealConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 83u:
+    /* P2-2: 跨会话焦点自愈（sid=88 残留预编辑 'n' -> sid=90 直发 'a'）须先清旧预编辑，避免拼出 'na' */
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 90u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, 'a');
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_SECURE_FIELD, 0u);
+    send_req(pstC->u64DropConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 84u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 88u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_FOCUS_GAIN, 1u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_SECURE_FIELD, 1u);
+    send_req(pstC->u64HealConn, YW_OP_IME_FOCUS_CHANGED, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 85u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 88u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, 'a');
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_SECURE_FIELD, 0u);
+    send_req(pstC->u64HealConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 86u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_KEY, YW_MODK_LSHIFT);
+    (void)dm_tlv_put_u8(&stWr, YW_T_MOD_ACTION, YW_MODA_TAP);
+    (void)dm_tlv_put_u64(&stWr, YW_T_MONO_MS, 7300u);
+    send_req(pstC->u64TrayConn, YW_OP_IME_MOD_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 87u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 89u);
+    (void)dm_tlv_put_u32(&stWr, YW_T_KEYCODE, 'a');
+    (void)dm_tlv_put_u32(&stWr, YW_T_MODS, 0u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_SECURE_FIELD, 1u);
+    send_req(pstC->u64HealConn, YW_OP_IME_KEY_EVENT, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 88u:
+    (void)dm_tlv_put_u64(&stWr, YW_T_SESSION_ID, 1u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_FOCUS_GAIN, 1u);
+    (void)dm_tlv_put_u8(&stWr, YW_T_SECURE_FIELD, 0u);
+    send_req(pstC->u64ImeConn, YW_OP_IME_FOCUS_CHANGED, 0u, au8Buf, (uint32)dm_tlv_wr_len(&stWr),
+             on_step_resp, pstC);
+    break;
+  case 89u:
+    /* P1-3: 第 3/4 条客户端中途断连测试 */
+    if (DM_CONN_ID_INVALID != pstC->u64HealConn)
+    {
+      dm_link_close(pstC->u64HealConn);
+      pstC->u64HealConn = DM_CONN_ID_INVALID;
+    }
     if (DM_CONN_ID_INVALID != pstC->u64DropConn)
     {
       uint32 u32K = 0u;
@@ -1120,9 +1449,17 @@ static void on_conn_ev(dm_link_conn_ev_et eEv, dm_conn_id_t u64ConnID, int iErr,
   {
     pstC->u64DropConn = u64ConnID;
     (void)dm_link_conn_user_set(u64ConnID, pstC);
+    t_check("ipc: dial HEAL_CLIENT",
+            DM_SUCCESS == dm_link_dial(DM_LINK_PROTO_IPC, pstC->pcIpcPath, 0u, (void *)4));
+  }
+  else if (pvTag == (void *)4)
+  {
+    pstC->u64HealConn = u64ConnID;
+    (void)dm_link_conn_user_set(u64ConnID, pstC);
   }
   if ((DM_CONN_ID_INVALID != pstC->u64ImeConn) && (DM_CONN_ID_INVALID != pstC->u64TrayConn) &&
-      (DM_CONN_ID_INVALID != pstC->u64DropConn) && (DM_FALSE == pstC->bStarted))
+      (DM_CONN_ID_INVALID != pstC->u64DropConn) && (DM_CONN_ID_INVALID != pstC->u64HealConn) &&
+      (DM_FALSE == pstC->bStarted))
   {
     pstC->bStarted = DM_TRUE;
     step_next(pstC);

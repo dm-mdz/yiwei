@@ -56,6 +56,23 @@ typedef enum yw_win_shift_act
   YW_SHIFT_ACT_CAPS_DOWN = 3
 } yw_win_shift_act_et;
 
+typedef struct yw_win_vc_hook_cfg
+{
+  uint8 bEnabled;
+  uint8 bRecording;
+  uint8 bVoiceActive;
+  uint8 bKeyInterrupt;
+  uint8 u8HkKind;
+  uint8 u8HkModMask;
+  uint16 u16HkKeycode;
+  uint32 u32ResetGen;
+} yw_win_vc_hook_cfg_st;
+
+/* YW_TEST_HOOK */
+uint64 yw_win_vc_hook_cfg_pack(dm_in const yw_win_vc_hook_cfg_st *pstCfg);
+/* YW_TEST_HOOK */
+void yw_win_vc_hook_cfg_unpack(dm_in uint64 u64Word, dm_out yw_win_vc_hook_cfg_st *pstOut);
+
 typedef struct yw_win_shift_fsm
 {
   int bDown;
@@ -63,6 +80,8 @@ typedef struct yw_win_shift_fsm
   int bCapsDown;
   uint8 u8Side;
   uint64 u64DownMs;
+  uint64 u64LastDownMs;
+  uint64 u64LastCapsDownMs;
 } yw_win_shift_fsm_st;
 
 /* YW_TEST_HOOK */
@@ -82,7 +101,11 @@ yw_win_shift_act_et yw_win_shift_fsm_feed(dm_io yw_win_shift_fsm_st *pstFsm, dm_
 #define WM_YW_VOICE_HK (WM_APP + 0x31u)
 #define WM_YW_VC_SHIFT_TAP (WM_APP + 0x32u)
 #define WM_YW_VC_CAPS_DOWN (WM_APP + 0x33u)
+#define WM_YW_VC_REHOOK (WM_APP + 0x34u)
+#define WM_YW_VC_RESET (WM_APP + 0x35u)
+#define WM_YW_VC_REHOOK_RES (WM_APP + 0x36u)
 #define YW_VOICE_HOLD_TIMER_ID 21u
+#define YW_VOICE_REHOOK_TIMER_ID 22u
 
 typedef enum yw_vc_focus_kind
 {
@@ -115,6 +138,14 @@ int yw_win_voice_coord_is_stopping(dm_in const yw_win_voice_coord_t *pstCoord);
 void yw_win_voice_coord_set_key_interrupt(dm_io yw_win_voice_coord_t *pstCoord, dm_in int bEnable);
 int yw_win_voice_coord_on_voice_state(dm_io yw_win_voice_coord_t *pstCoord, dm_in uint8 u8VoiceState,
                                       dm_in uint64 u64CurUtterID, dm_in uint64 u64EvUtterID);
+void yw_win_voice_coord_reset_input_state(dm_io yw_win_voice_coord_t *pstCoord);
+void yw_win_voice_coord_rehook(dm_io yw_win_voice_coord_t *pstCoord);
+void yw_win_voice_coord_on_rehook_result(dm_io yw_win_voice_coord_t *pstCoord, dm_in int bOk);
+void yw_win_voice_coord_on_rehook_timer(dm_io yw_win_voice_coord_t *pstCoord);
+/* YW_TEST_HOOK */
+uint8 yw_win_voice_coord_rehook_retries_get(dm_in const yw_win_voice_coord_t *pstCoord);
+/* YW_TEST_HOOK */
+int yw_win_voice_coord_rehook_timer_active(dm_in const yw_win_voice_coord_t *pstCoord);
 
 /* 主线程处理 WM_YW_VOICE_HK 与按住定时触发 */
 yw_win_hk_act_et yw_win_voice_coord_on_msg(dm_io yw_win_voice_coord_t *pstCoord, dm_in WPARAM wParam,

@@ -620,6 +620,199 @@ static void yw__test_ime_state(void)
   return;
 }
 
+static void yw__test_ime_state_tc108_05(void)
+{
+  yw_ime_state_t *pstSt = NULL;
+  yw_mod_ev_st stEv;
+  yw_mod_res_st stRes;
+  uint64 u64Seq = 0u;
+
+  YW_CHECK(DM_SUCCESS == yw_ime_state_create(YW_LANG_ZH, &pstSt));
+  YW_CHECK(NULL != pstSt);
+  if (NULL == pstSt)
+  {
+    return;
+  }
+
+  /* 1) YW_MODA_TAP 原子切中英（不依赖前序 DOWN，不受 on_any_key 影响，清 bShiftArmed） */
+  memset(&stEv, 0, sizeof(stEv));
+  stEv.u64SessionID = 10u;
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 100u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  yw_ime_state_on_any_key(pstSt, 0u);
+
+  stEv.eAct = YW_MODA_TAP;
+  stEv.u64MonoMs = 120u;
+  stEv.bHasPreedit = DM_TRUE;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_TRUE == stRes.bLangChanged) && (YW_LANG_EN == stRes.eNewLang) &&
+           (DM_TRUE == stRes.bShowCapsule) && (DM_TRUE == stRes.bCommitRawCode) &&
+           (2u == stRes.u64StateSeq));
+
+  /* 武装态下 RSHIFT + YW_MODA_TAP 原子翻回 ZH 并清 bShiftArmed，后续滞留 UP 不二次翻转 */
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 200u;
+  stEv.bHasPreedit = DM_FALSE;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+
+  stEv.eKey = YW_MODK_RSHIFT;
+  stEv.eAct = YW_MODA_TAP;
+  stEv.u64MonoMs = 220u;
+  stEv.bHasPreedit = DM_TRUE;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_TRUE == stRes.bLangChanged) && (YW_LANG_ZH == stRes.eNewLang) &&
+           (DM_TRUE == stRes.bShowCapsule) && (DM_FALSE == stRes.bCommitRawCode) &&
+           (3u == stRes.u64StateSeq));
+
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 240u;
+  stEv.bHasPreedit = DM_FALSE;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_FALSE == stRes.bLangChanged) && (YW_LANG_ZH == stRes.eNewLang));
+
+  /* 2) CAPSLOCK + YW_MODA_TAP / MOUSE_DOWN + YW_MODA_TAP 必须返回 DM_INVALID 且不破坏状态 */
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 1000u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+
+  stEv.eKey = YW_MODK_CAPSLOCK;
+  stEv.eAct = YW_MODA_TAP;
+  stEv.u64MonoMs = 1020u;
+  YW_CHECK(DM_INVALID == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+
+  stEv.eKey = YW_MODK_MOUSE_DOWN;
+  stEv.eAct = YW_MODA_TAP;
+  stEv.u64MonoMs = 1030u;
+  YW_CHECK(DM_INVALID == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 1100u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_TRUE == stRes.bLangChanged) && (YW_LANG_EN == stRes.eNewLang) &&
+           (4u == stRes.u64StateSeq));
+  YW_CHECK(DM_SUCCESS == yw_ime_state_set_lang(pstSt, YW_LANG_ZH, &u64Seq));
+  YW_CHECK(5u == u64Seq);
+
+  /* 3) 同侧短时连发 DOWN 保原起点不撤防 + 长按 >500ms 含连发不误切 + 丢 UP (>2000ms / 回拨) 自愈重武装 */
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 2000u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.u64MonoMs = 2150u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 2300u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_TRUE == stRes.bLangChanged) && (YW_LANG_EN == stRes.eNewLang) &&
+           (6u == stRes.u64StateSeq));
+
+  /* P2-1: LSHIFT DOWN@1000 -> repeat DOWN@1510 -> UP@1600 绝不重置起点，必须返 bLangChanged == DM_FALSE */
+  stEv.u64SessionID = 10u;
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 1000u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.u64MonoMs = 1510u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 1600u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_FALSE == stRes.bLangChanged) && (YW_LANG_EN == stRes.eNewLang));
+
+  /* P2-1: LSHIFT DOWN@1000 -> lost UP -> LSHIFT DOWN@3500 (>2000ms) -> UP@3600 自愈重武装，返 bLangChanged == DM_TRUE */
+  stEv.u64SessionID = 10u;
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 1000u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.u64SessionID = 20u;
+  stEv.u64MonoMs = 3500u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 3600u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_TRUE == stRes.bLangChanged) && (YW_LANG_ZH == stRes.eNewLang) &&
+           (7u == stRes.u64StateSeq));
+
+  /* 同侧丢 UP 且时钟回拨时 DOWN 自愈重武装 */
+  stEv.u64SessionID = 20u;
+  stEv.eKey = YW_MODK_RSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 8000u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.u64SessionID = 21u;
+  stEv.u64MonoMs = 1000u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 1120u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_TRUE == stRes.bLangChanged) && (YW_LANG_EN == stRes.eNewLang) &&
+           (8u == stRes.u64StateSeq));
+
+  /* 4) 左右 Shift 重叠按下仍撤防不误切（无论间隔短或长） */
+  stEv.u64SessionID = 21u;
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 5000u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.eKey = YW_MODK_RSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 5050u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 5100u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK(DM_FALSE == stRes.bLangChanged);
+  stEv.eKey = YW_MODK_RSHIFT;
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 5150u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_FALSE == stRes.bLangChanged) && (YW_LANG_EN == yw_ime_state_lang_get(pstSt, NULL)));
+
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 6000u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.eKey = YW_MODK_RSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 6600u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.eKey = YW_MODK_RSHIFT;
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 6700u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_FALSE == stRes.bLangChanged) && (YW_LANG_EN == yw_ime_state_lang_get(pstSt, NULL)));
+
+  /* 5) UP 时钟回拨防无符号下溢，不误切且清武装态 */
+  stEv.eKey = YW_MODK_LSHIFT;
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 9000u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 8900u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_FALSE == stRes.bLangChanged) && (YW_LANG_EN == stRes.eNewLang));
+
+  stEv.eAct = YW_MODA_DOWN;
+  stEv.u64MonoMs = 9100u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  stEv.eAct = YW_MODA_UP;
+  stEv.u64MonoMs = 9200u;
+  YW_CHECK(DM_SUCCESS == yw_ime_state_on_mod(pstSt, &stEv, &stRes));
+  YW_CHECK((DM_TRUE == stRes.bLangChanged) && (YW_LANG_ZH == stRes.eNewLang) &&
+           (9u == stRes.u64StateSeq));
+
+  yw_ime_state_destroy(pstSt);
+  return;
+}
+
 /* ============================ 自主主循环 + 单实例锁 + IPC 排空 75 ============================ */
 static yw_daemon_t *g_pstTestDaemon = NULL;
 static int g_iDaemonPingOk = 0;
@@ -921,6 +1114,7 @@ int main(void)
   yw__test_cfg_and_hotkey();
   yw__test_dict_meta();
   yw__test_ime_state();
+  yw__test_ime_state_tc108_05();
   yw__test_daemon_flock_ipc_drain();
   yw__test_daemon_bundled_models_fallback();
 

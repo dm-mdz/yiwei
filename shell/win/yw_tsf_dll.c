@@ -256,6 +256,11 @@ static int yw__tsf_ipc_call(dm_io yw_tsf_svc_st *pstSvc, dm_in uint16 u16OpID,
     *pi32Status = stRpc.i32RespStatus;
   }
   (void)yw_shell_ipc_pump_notify(pstSvc->pstIpc);
+  if (0 == yw_win_pipe_is_open(&pstSvc->stPipe))
+  {
+    pstSvc->bConnSynced = 0;
+    pstSvc->bFocusSynced = 0;
+  }
   yw__tsf_arm_if_focused(pstSvc);
   return iRc;
 }
@@ -279,6 +284,7 @@ static void yw__tsf_sync_snapshot(dm_io yw_tsf_svc_st *pstSvc)
     stSnap.u8Lang = pstSvc->u8Lang;
     if (0 == yw_shell_p1_decode_snapshot(au8Resp, uRespLen, &stSnap))
     {
+      pstSvc->bConnSynced = 1;
       yw__tsf_set_lang_local(pstSvc, stSnap.u8Lang);
       pstSvc->u8VoiceState = stSnap.u8VoiceState;
       pstSvc->bVoiceRecActive = (((uint8)YW_WIN_VST_REC == stSnap.u8VoiceState) ||
@@ -297,33 +303,41 @@ static void yw__tsf_send_focus(dm_io yw_tsf_svc_st *pstSvc, dm_in uint8 u8Gain)
   size_t uReqLen = 0u;
   size_t uRespLen = 0u;
   int32 i32St = 0;
+  int bGain = (0u != u8Gain) ? 1 : 0;
+  int bSec = ((0 != bGain) && (0 != pstSvc->bSecureField)) ? 1 : 0;
 
-  if (0u == u8Gain)
+  if (0 == bGain)
   {
     yw_win_pipe_disarm_wait(&pstSvc->stPipe);
   }
-  uReqLen = yw_shell_p1_enc_focus_changed(
-      au8Req, sizeof(au8Req), pstSvc->u64SessionID, u8Gain,
-      ((0u != u8Gain) && (0 != pstSvc->bSecureField)) ? 1u : 0u);
+  uReqLen = yw_shell_p1_enc_focus_changed(au8Req, sizeof(au8Req), pstSvc->u64SessionID,
+                                          (0 != bGain) ? 1u : 0u, (0 != bSec) ? 1u : 0u);
   if ((DM_PLUG_OK == yw__tsf_ipc_call(pstSvc, (uint16)YW_OP_IME_FOCUS_CHANGED, au8Req, uReqLen,
                                       au8Resp, sizeof(au8Resp), &uRespLen, &i32St)) &&
       (0 == i32St))
   {
     yw_shell_p1_mod_resp_st stMr;
+    pstSvc->bFocusSynced = 1;
+    pstSvc->bSyncedFocusGain = bGain;
+    pstSvc->bSyncedSecure = bSec;
     if ((0 == yw_shell_p1_decode_mod_resp(au8Resp, uRespLen, &stMr)) && (0u != stMr.u8Lang))
     {
       yw__tsf_set_lang_local(pstSvc, stMr.u8Lang);
     }
-    else if (0u != u8Gain)
+    else if (0 != bGain)
     {
       yw__tsf_sync_compartments(pstSvc);
     }
   }
-  else if (0u != u8Gain)
+  else
   {
-    yw__tsf_sync_compartments(pstSvc);
+    pstSvc->bFocusSynced = 0;
+    if (0 != bGain)
+    {
+      yw__tsf_sync_compartments(pstSvc);
+    }
   }
-  if (0u == u8Gain)
+  if (0 == bGain)
   {
     yw_win_pipe_disarm_wait(&pstSvc->stPipe);
   }
@@ -429,6 +443,71 @@ static void yw__tsf_flush_preedit_on_blur(dm_io yw_tsf_svc_st *pstSvc, dm_in ITf
   return;
 }
 
+static int yw__tsf_try_recover_ipc(dm_io yw_tsf_svc_st *pstSvc, dm_in int bRefreshFocus);
+
+static void yw__tsf_sync_live_field_state(dm_io yw_tsf_svc_st *pstSvc, dm_in ITfContext *pCtx,
+                                          dm_in int bForceSend)
+{
+  int bNewSec = 0;
+  int bNewDis = 0;
+  int bNewFoc = 0;
+  int bWantGain = 0;
+  int bWantSec = 0;
+  int bNeedSend = 0;
+
+  if (NULL == pstSvc)
+  {
+    return;
+  }
+  if (NULL == pCtx)
+  {
+    pstSvc->bFocused = 0;
+    pstSvc->bSecureField = 0;
+    pstSvc->bImeDisabled = 0;
+    if ((0 != bForceSend) || (0 == pstSvc->bFocusSynced) || (0 != pstSvc->bSyncedFocusGain) ||
+        (0 != pstSvc->bSyncedSecure))
+    {
+      yw__tsf_send_focus(pstSvc, 0u);
+    }
+    return;
+  }
+  if (NULL == pstSvc->pFocusedCtx)
+  {
+    pstSvc->pFocusedCtx = pCtx;
+    (void)ITfContext_AddRef(pCtx);
+    bNeedSend = 1;
+  }
+  bNewSec = yw__tsf_detect_password(pstSvc);
+  bNewDis = yw__tsf_detect_ime_disabled(pstSvc, pCtx);
+  bNewFoc = (0 == bNewDis) ? 1 : 0;
+  bWantGain = ((0 != bNewFoc) || (0 != bNewSec)) ? 1 : 0;
+  bWantSec = ((0 != bWantGain) && (0 != bNewSec)) ? 1 : 0;
+
+  if ((pstSvc->bSecureField != bNewSec) || (pstSvc->bImeDisabled != bNewDis) ||
+      (pstSvc->bFocused != bNewFoc))
+  {
+    bNeedSend = 1;
+  }
+  pstSvc->bSecureField = bNewSec;
+  pstSvc->bImeDisabled = bNewDis;
+  pstSvc->bFocused = bNewFoc;
+  if ((0 == bNewFoc) || (0 != bNewSec))
+  {
+    yw_win_pipe_disarm_wait(&pstSvc->stPipe);
+  }
+  if ((0 != bForceSend) || (0 != bNeedSend) || (0 == pstSvc->bFocusSynced) ||
+      (pstSvc->bSyncedFocusGain != bWantGain) || (pstSvc->bSyncedSecure != bWantSec))
+  {
+    if (0 != bWantGain)
+    {
+      (void)yw__tsf_try_recover_ipc(pstSvc, 0);
+    }
+    yw__tsf_send_focus(pstSvc, (0 != bWantGain) ? 1u : 0u);
+  }
+  yw__tsf_arm_if_focused(pstSvc);
+  return;
+}
+
 /* LLD-01 §1.2 + P2-1：根治 #478 首次激活 pFocusedCtx==NULL，严守 GetTop 不重复 AddRef */
 static void yw__tsf_refresh_focused_ctx(dm_io yw_tsf_svc_st *pstSvc, dm_in int bForceSendFocus)
 {
@@ -460,34 +539,25 @@ static void yw__tsf_refresh_focused_ctx(dm_io yw_tsf_svc_st *pstSvc, dm_in int b
     pstSvc->pFocusedCtx = pCtx; /* 直接接管 GetTop 返回的 owning ref，严禁再 AddRef */
     bChanged = 1;
   }
-
-  if (NULL != pstSvc->pFocusedCtx)
-  {
-    pstSvc->bSecureField = yw__tsf_detect_password(pstSvc);
-    pstSvc->bImeDisabled = yw__tsf_detect_ime_disabled(pstSvc, pstSvc->pFocusedCtx);
-    pstSvc->bFocused = (0 == pstSvc->bImeDisabled) ? 1 : 0;
-    if ((0 != bChanged) || (0 != bForceSendFocus))
-    {
-      yw__tsf_send_focus(pstSvc, ((0 != pstSvc->bFocused) || (0 != pstSvc->bSecureField)) ? 1u : 0u);
-      yw__tsf_arm_if_focused(pstSvc);
-    }
-  }
-  else if ((0 != bChanged) || (0 != bForceSendFocus))
-  {
-    pstSvc->bFocused = 0;
-    pstSvc->bSecureField = 0;
-    pstSvc->bImeDisabled = 0;
-    yw__tsf_send_focus(pstSvc, 0u);
-  }
+  yw__tsf_sync_live_field_state(pstSvc, pstSvc->pFocusedCtx,
+                                ((0 != bChanged) || (0 != bForceSendFocus)) ? 1 : 0);
   return;
 }
 
-static int yw__tsf_try_recover_fail_open(dm_io yw_tsf_svc_st *pstSvc, dm_in int bRefreshFocus)
+static int yw__tsf_try_recover_ipc(dm_io yw_tsf_svc_st *pstSvc, dm_in int bRefreshFocus)
 {
+  yw_shell_ipc_state_et eSt = YW_IPC_ST_DISCONNECTED;
+
   if ((NULL == pstSvc) || (NULL == pstSvc->pstIpc)) return 0;
-  if (YW_IPC_ST_FAIL_OPEN != yw_shell_ipc_state_get(pstSvc->pstIpc)) return 1;
+  eSt = yw_shell_ipc_state_get(pstSvc->pstIpc);
+  if ((YW_IPC_ST_CONNECTED == eSt) && (0 != pstSvc->bConnSynced) &&
+      (0 != yw_win_pipe_is_open(&pstSvc->stPipe)))
+  {
+    return 1;
+  }
   yw__tsf_sync_snapshot(pstSvc);
-  if (YW_IPC_ST_FAIL_OPEN == yw_shell_ipc_state_get(pstSvc->pstIpc)) return 0;
+  eSt = yw_shell_ipc_state_get(pstSvc->pstIpc);
+  if ((YW_IPC_ST_CONNECTED != eSt) || (0 == pstSvc->bConnSynced)) return 0;
   if (0 != bRefreshFocus) yw__tsf_refresh_focused_ctx(pstSvc, 1);
   return 1;
 }
@@ -545,7 +615,7 @@ static void yw__tsf_on_langbar_toggle(dm_io void *pvUser)
   {
     return;
   }
-  (void)yw__tsf_try_recover_fail_open(pstSvc, 0);
+  (void)yw__tsf_try_recover_ipc(pstSvc, 0);
   u8Next = (YW_WIN_LANG_EN == pstSvc->u8Lang) ? YW_WIN_LANG_ZH : YW_WIN_LANG_EN;
   yw__tsf_apply_set_lang(pstSvc, u8Next, 1u);
   return;
@@ -697,6 +767,11 @@ static void yw__tsf_on_ipc_wake(dm_io void *pvUser)
   }
   yw_win_pipe_disarm_wait(&pstSvc->stPipe);
   (void)yw_shell_ipc_pump_notify(pstSvc->pstIpc);
+  if (0 == yw_win_pipe_is_open(&pstSvc->stPipe))
+  {
+    pstSvc->bConnSynced = 0;
+    pstSvc->bFocusSynced = 0;
+  }
   yw__tsf_arm_if_focused(pstSvc);
   return;
 }
@@ -784,6 +859,8 @@ static HRESULT STDMETHODCALLTYPE yw__tip_deactivate(ITfTextInputProcessorEx *pTh
   yw_tsf_svc_st *pstSvc = YW__CONTAINER_OF(pThis, yw_tsf_svc_st, stTip);
 
   pstSvc->bFocused = 0;
+  pstSvc->bConnSynced = 0;
+  pstSvc->bFocusSynced = 0;
   pstSvc->bShiftDown = 0;
   pstSvc->bLastKeyWasDigit = 0;
   yw__tsf_voice_clear(pstSvc);
@@ -971,7 +1048,7 @@ static HRESULT STDMETHODCALLTYPE yw__ks_on_set_focus(ITfKeyEventSink *pThis, BOO
   }
   else
   {
-    (void)yw__tsf_try_recover_fail_open(pstSvc, 0);
+    (void)yw__tsf_try_recover_ipc(pstSvc, 0);
     yw__tsf_refresh_focused_ctx(pstSvc, 1);
   }
   return S_OK;
@@ -1056,10 +1133,9 @@ static HRESULT STDMETHODCALLTYPE yw__ks_test_key_down(ITfKeyEventSink *pThis, IT
     return E_INVALIDARG;
   }
   *pfEaten = FALSE;
-  pstSvc->bSecureField = yw__tsf_detect_password(pstSvc);
-  pstSvc->bImeDisabled = yw__tsf_detect_ime_disabled(pstSvc, pic);
+  yw__tsf_sync_live_field_state(pstSvc, pic, 0);
   if (0 != pstSvc->bImeDisabled) return S_OK;
-  if (0 == yw__tsf_try_recover_fail_open(pstSvc, 1))
+  if (0 == yw__tsf_try_recover_ipc(pstSvc, 1))
   {
     return S_OK;
   }
@@ -1221,8 +1297,7 @@ static HRESULT STDMETHODCALLTYPE yw__ks_key_down(ITfKeyEventSink *pThis, ITfCont
   (void)lParam;
   if (NULL == pfEaten) return E_INVALIDARG;
   *pfEaten = FALSE;
-  pstSvc->bSecureField = yw__tsf_detect_password(pstSvc);
-  pstSvc->bImeDisabled = yw__tsf_detect_ime_disabled(pstSvc, pic);
+  yw__tsf_sync_live_field_state(pstSvc, pic, 0);
   if ((0 != pstSvc->bImeDisabled) || (0 != yw__tsf_is_shift_or_caps(wParam))) return S_OK;
   if ((0 != pstSvc->bVoiceRecActive) && (NULL == FindWindowW(YW_WIN_TRAY_HOST_CLASS, NULL)) &&
       (0u == (u32Mods & (YW_WIN_MOD_CTRL | YW_WIN_MOD_ALT | YW_WIN_MOD_META))))
@@ -1310,6 +1385,10 @@ static HRESULT STDMETHODCALLTYPE yw__ks_key_down(ITfKeyEventSink *pThis, ITfCont
     yw_shell_p1_cand_page_st stPage;
     if (0 == yw_shell_p1_decode_cand_page(au8Resp, uRespLen, &stPage))
     {
+      if ((0u != stPage.u8Lang) && (stPage.u8Lang != pstSvc->u8Lang))
+      {
+        yw__tsf_set_lang_local(pstSvc, stPage.u8Lang);
+      }
       *pfEaten = (0u != stPage.u8Handled) ? TRUE : FALSE;
       yw__tsf_apply_cand_page(pstSvc, pic, &stPage);
     }
@@ -1371,6 +1450,7 @@ static HRESULT STDMETHODCALLTYPE yw__tm_on_set_focus(ITfThreadMgrEventSink *pThi
   if ((NULL != pNewCtx) && (pNewCtx == pstSvc->pFocusedCtx))
   {
     (void)ITfContext_Release(pNewCtx);
+    yw__tsf_sync_live_field_state(pstSvc, pstSvc->pFocusedCtx, 0);
     return S_OK;
   }
 
@@ -1406,7 +1486,7 @@ static HRESULT STDMETHODCALLTYPE yw__tm_on_set_focus(ITfThreadMgrEventSink *pThi
     pstSvc->bSecureField = yw__tsf_detect_password(pstSvc);
     pstSvc->bImeDisabled = yw__tsf_detect_ime_disabled(pstSvc, pNewCtx);
     pstSvc->bFocused = (0 == pstSvc->bImeDisabled) ? 1 : 0;
-    (void)yw__tsf_try_recover_fail_open(pstSvc, 0);
+    (void)yw__tsf_try_recover_ipc(pstSvc, 0);
     yw__tsf_send_focus(pstSvc, ((0 != pstSvc->bFocused) || (0 != pstSvc->bSecureField)) ? 1u : 0u);
     yw__tsf_arm_if_focused(pstSvc);
   }
@@ -1519,7 +1599,7 @@ static ULONG STDMETHODCALLTYPE yw__tf_release(ITfThreadFocusSink *pThis)
 static HRESULT STDMETHODCALLTYPE yw__tf_on_set_thread_focus(ITfThreadFocusSink *pThis)
 {
   yw_tsf_svc_st *pstSvc = YW__CONTAINER_OF(pThis, yw_tsf_svc_st, stTfSink);
-  (void)yw__tsf_try_recover_fail_open(pstSvc, 0);
+  (void)yw__tsf_try_recover_ipc(pstSvc, 0);
   yw__tsf_refresh_focused_ctx(pstSvc, 1);
   return S_OK;
 }

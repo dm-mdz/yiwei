@@ -3641,6 +3641,301 @@ static int test_yw106_win_toolbox_menu_and_remote_toggle(void)
   return 0;
 }
 
+/* TC-108-01: 64 位无锁钩子配置快照精确位布局往返、边界值截断与字段隔离 */
+static int test_tc108_01_hook_cfg_pack_unpack(void)
+{
+  yw_win_vc_hook_cfg_st stIn;
+  yw_win_vc_hook_cfg_st stOut;
+  uint64 u64Word = 0u;
+
+  YW_TEST_ASSERT(4u == YW_WIN_MODA_TAP);
+  YW_TEST_ASSERT(0u == yw_win_vc_hook_cfg_pack(NULL));
+  yw_win_vc_hook_cfg_unpack(0u, NULL);
+
+  /* 1. 全零往返 */
+  memset(&stIn, 0, sizeof(stIn));
+  u64Word = yw_win_vc_hook_cfg_pack(&stIn);
+  YW_TEST_ASSERT(0u == u64Word);
+  yw_win_vc_hook_cfg_unpack(u64Word, &stOut);
+  YW_TEST_ASSERT(0 == memcmp(&stIn, &stOut, sizeof(stIn)));
+
+  /* 2. 精确位域布局验证：bit0..3 布尔 | bits4..7 kind | bits8..11 mod | bits16..31 key | bits32..63 gen */
+  stIn.bEnabled = 1u;
+  stIn.bRecording = 1u;
+  stIn.bVoiceActive = 1u;
+  stIn.bKeyInterrupt = 1u;
+  stIn.u8HkKind = (uint8)YW_SHELL_HK_COMBO;
+  stIn.u8HkModMask = (uint8)YW_SHELL_MOD_ALL_MASK;
+  stIn.u16HkKeycode = YW_SHELL_KEY_F24;
+  stIn.u32ResetGen = 0xA55A1234u;
+  u64Word = yw_win_vc_hook_cfg_pack(&stIn);
+  YW_TEST_ASSERT((uint64)0x0Fu == (u64Word & (uint64)0x0Fu));
+  YW_TEST_ASSERT((uint64)YW_SHELL_HK_COMBO == ((u64Word >> 4u) & (uint64)0x0Fu));
+  YW_TEST_ASSERT((uint64)YW_SHELL_MOD_ALL_MASK == ((u64Word >> 8u) & (uint64)0x0Fu));
+  YW_TEST_ASSERT((uint64)0u == ((u64Word >> 12u) & (uint64)0x0Fu));
+  YW_TEST_ASSERT((uint64)YW_SHELL_KEY_F24 == ((u64Word >> 16u) & (uint64)0xFFFFu));
+  YW_TEST_ASSERT((uint64)0xA55A1234u == ((u64Word >> 32u) & (uint64)0xFFFFFFFFu));
+
+  yw_win_vc_hook_cfg_unpack(u64Word, &stOut);
+  YW_TEST_ASSERT(1u == stOut.bEnabled);
+  YW_TEST_ASSERT(1u == stOut.bRecording);
+  YW_TEST_ASSERT(1u == stOut.bVoiceActive);
+  YW_TEST_ASSERT(1u == stOut.bKeyInterrupt);
+  YW_TEST_ASSERT((uint8)YW_SHELL_HK_COMBO == stOut.u8HkKind);
+  YW_TEST_ASSERT((uint8)YW_SHELL_MOD_ALL_MASK == stOut.u8HkModMask);
+  YW_TEST_ASSERT(YW_SHELL_KEY_F24 == stOut.u16HkKeycode);
+  YW_TEST_ASSERT(0xA55A1234u == stOut.u32ResetGen);
+
+  /* 3. 非规范输入归一化与高位掩码截断（防字段互串） */
+  stIn.bEnabled = 7u;
+  stIn.bRecording = 0u;
+  stIn.bVoiceActive = 3u;
+  stIn.bKeyInterrupt = 0u;
+  stIn.u8HkKind = 0xFAu;
+  stIn.u8HkModMask = 0xF5u;
+  stIn.u16HkKeycode = 0xFFFFu;
+  stIn.u32ResetGen = 0xFFFFFFFFu;
+  u64Word = yw_win_vc_hook_cfg_pack(&stIn);
+  yw_win_vc_hook_cfg_unpack(u64Word, &stOut);
+  YW_TEST_ASSERT(1u == stOut.bEnabled);
+  YW_TEST_ASSERT(0u == stOut.bRecording);
+  YW_TEST_ASSERT(1u == stOut.bVoiceActive);
+  YW_TEST_ASSERT(0u == stOut.bKeyInterrupt);
+  YW_TEST_ASSERT(0x0Au == stOut.u8HkKind);
+  YW_TEST_ASSERT(0x05u == stOut.u8HkModMask);
+  YW_TEST_ASSERT(0xFFFFu == stOut.u16HkKeycode);
+  YW_TEST_ASSERT(0xFFFFFFFFu == stOut.u32ResetGen);
+  return 0;
+}
+
+/* TC-108-02: Shift/Caps 状态机丢 KEYUP (>2000ms/时钟回拨) 自愈 + 长按自动连发不误切 */
+static int test_tc108_02_shift_fsm_self_heal_and_repeat(void)
+{
+  yw_win_shift_fsm_st stFsm;
+  uint32 u32Dur = 0u;
+
+  yw_win_shift_fsm_init(&stFsm);
+
+  /* 1. 左 Shift 组合键后丢 KEYUP，超 2000ms 再次单击 -> 自动自愈并正常触发 TAP_L */
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA0u, 0x2Au, 0, 1000u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, (uint32)'A', 0x1Eu, 0, 1040u, 0, &u32Dur));
+  YW_TEST_ASSERT(1 == stFsm.bDirty);
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, (uint32)'A', 0x1Eu, 1, 1080u, 0, &u32Dur));
+  /* 丢 LSHIFT KEYUP；3500ms (>1000+2000) 再次按下 LSHIFT 自愈清脏并重置 u64DownMs */
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA0u, 0x2Au, 0, 3500u, 0, &u32Dur));
+  YW_TEST_ASSERT(1 == stFsm.bDown);
+  YW_TEST_ASSERT(0 == stFsm.bDirty);
+  YW_TEST_ASSERT(3500u == stFsm.u64DownMs);
+  YW_TEST_ASSERT(3500u == stFsm.u64LastDownMs);
+  YW_TEST_ASSERT(YW_SHIFT_ACT_TAP_L ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA0u, 0x2Au, 1, 3620u, 0, &u32Dur));
+  YW_TEST_ASSERT(120u == u32Dur);
+
+  /* 2. 时钟回拨丢 KEYUP 自愈（右 Shift） */
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA1u, 0x36u, 0, 8000u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, (uint32)'B', 0x30u, 0, 8050u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA1u, 0x36u, 0, 2000u, 0, &u32Dur));
+  YW_TEST_ASSERT(0 == stFsm.bDirty);
+  YW_TEST_ASSERT(2000u == stFsm.u64DownMs);
+  YW_TEST_ASSERT(YW_SHIFT_ACT_TAP_R ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA1u, 0x36u, 1, 2150u, 0, &u32Dur));
+  YW_TEST_ASSERT(150u == u32Dur);
+
+  /* 3. 长按 Shift 伴随 OS 自动连发（每 200ms <= 2000ms）：严禁重置 u64DownMs，松手 >=500ms 不误切 */
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA0u, 0x2Au, 0, 10000u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA0u, 0x2Au, 0, 10200u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA0u, 0x2Au, 0, 10400u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA0u, 0x2Au, 0, 10600u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA0u, 0x2Au, 0, 12400u, 0, &u32Dur));
+  YW_TEST_ASSERT(10000u == stFsm.u64DownMs);
+  YW_TEST_ASSERT(12400u == stFsm.u64LastDownMs);
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0xA0u, 0x2Au, 1, 12550u, 0, &u32Dur));
+  YW_TEST_ASSERT(0 == stFsm.bDown);
+
+  /* 4. CapsLock 短时连发抑制 + 丢 KEYUP >2000ms 与时钟回拨自愈 */
+  YW_TEST_ASSERT(YW_SHIFT_ACT_CAPS_DOWN ==
+                 yw_win_shift_fsm_feed(&stFsm, 0x14u, 0x3Au, 0, 20000u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0x14u, 0x3Au, 0, 20200u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_CAPS_DOWN ==
+                 yw_win_shift_fsm_feed(&stFsm, 0x14u, 0x3Au, 0, 22300u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_CAPS_DOWN ==
+                 yw_win_shift_fsm_feed(&stFsm, 0x14u, 0x3Au, 0, 1000u, 0, &u32Dur));
+  YW_TEST_ASSERT(YW_SHIFT_ACT_NONE ==
+                 yw_win_shift_fsm_feed(&stFsm, 0x14u, 0x3Au, 1, 1080u, 0, &u32Dur));
+  YW_TEST_ASSERT(0 == stFsm.bCapsDown);
+  return 0;
+}
+
+#if defined(_WIN32)
+/* TC-108-03: _WIN32 专用钩子线程并发配置、重挂、复位、重试收敛与优雅销毁（0 死锁/UAF） */
+static int test_tc108_03_win32_hook_thread_lifecycle(void)
+{
+  HWND hwndHost = CreateWindowExW(0u, L"STATIC", L"yw_tc108_host", 0u, 0, 0, 0, 0, HWND_MESSAGE,
+                                  NULL, GetModuleHandleW(NULL), NULL);
+  yw_win_voice_coord_t *pstCoord = yw_win_voice_coord_create(hwndHost);
+  yw_shell_hotkey_st stHk;
+  uint64 u64T0 = 0u;
+  int iRound = 0;
+  int bGotRehookRes = 0;
+
+  YW_TEST_ASSERT(NULL != pstCoord);
+  yw_shell_hotkey_init_default(&stHk);
+
+  /* 并发高频发布配置快照 + 复位 + 重挂 */
+  for (iRound = 0; iRound < 20; iRound++)
+  {
+    stHk.u8Kind = (uint8)((0 == (iRound % 3)) ? YW_SHELL_HK_SINGLE_MOD
+                          : (1 == (iRound % 3)) ? YW_SHELL_HK_FKEY
+                                                : YW_SHELL_HK_COMBO);
+    stHk.u16Keycode = (YW_SHELL_HK_SINGLE_MOD == stHk.u8Kind)
+                          ? YW_SHELL_KEY_RALT
+                          : ((YW_SHELL_HK_FKEY == stHk.u8Kind) ? (uint16)(YW_SHELL_KEY_F1 + 4u)
+                                                               : YW_SHELL_KEY_SPACE);
+    stHk.u32ModMask =
+        (YW_SHELL_HK_COMBO == stHk.u8Kind) ? (YW_WIN_MOD_CTRL | YW_WIN_MOD_ALT) : 0u;
+    yw_win_voice_coord_sync_config(pstCoord, (0 != (iRound & 1)) ? 1 : 0, &stHk,
+                                   (0 == (iRound % 5)) ? 1 : 0);
+    yw_win_voice_coord_set_active(pstCoord, (0 == (iRound % 4)) ? 1 : 0);
+    yw_win_voice_coord_set_stopping(pstCoord, (1 == (iRound % 4)) ? 1 : 0);
+    yw_win_voice_coord_set_key_interrupt(pstCoord, (0 != (iRound & 1)) ? 1 : 0);
+    if (0 == (iRound % 4))
+    {
+      yw_win_voice_coord_reset_input_state(pstCoord);
+    }
+  }
+
+  yw_win_voice_coord_rehook(pstCoord);
+  if (NULL != hwndHost)
+  {
+    uint64 u64WaitStart = GetTickCount64();
+    while ((GetTickCount64() - u64WaitStart) < 500u)
+    {
+      MSG stMsg;
+      if (PeekMessageW(&stMsg, hwndHost, WM_YW_VC_REHOOK_RES, WM_YW_VC_REHOOK_RES, PM_REMOVE))
+      {
+        yw_win_voice_coord_on_rehook_result(pstCoord, (0u != stMsg.wParam) ? 1 : 0);
+        bGotRehookRes = 1;
+        break;
+      }
+      Sleep(5u);
+    }
+    YW_TEST_ASSERT(1 == bGotRehookRes);
+  }
+
+  /* P2-3: 连续失败 6 次后重试计数精确封顶在 3u 且自动 KillTimer；成功回调后归零 0u 且 KillTimer 生效 */
+  YW_TEST_ASSERT(0u == yw_win_voice_coord_rehook_retries_get(pstCoord));
+  YW_TEST_ASSERT(0 == yw_win_voice_coord_rehook_timer_active(pstCoord));
+
+  yw_win_voice_coord_on_rehook_result(pstCoord, 0);
+  YW_TEST_ASSERT(1u == yw_win_voice_coord_rehook_retries_get(pstCoord));
+  YW_TEST_ASSERT(1 == yw_win_voice_coord_rehook_timer_active(pstCoord));
+
+  yw_win_voice_coord_on_rehook_timer(pstCoord);
+  YW_TEST_ASSERT(0 == yw_win_voice_coord_rehook_timer_active(pstCoord));
+  if (NULL != hwndHost)
+  {
+    YW_TEST_ASSERT(FALSE == KillTimer(hwndHost, YW_VOICE_REHOOK_TIMER_ID));
+  }
+
+  yw_win_voice_coord_on_rehook_result(pstCoord, 0);
+  YW_TEST_ASSERT(2u == yw_win_voice_coord_rehook_retries_get(pstCoord));
+  YW_TEST_ASSERT(1 == yw_win_voice_coord_rehook_timer_active(pstCoord));
+
+  yw_win_voice_coord_on_rehook_result(pstCoord, 0);
+  YW_TEST_ASSERT(3u == yw_win_voice_coord_rehook_retries_get(pstCoord));
+  YW_TEST_ASSERT(1 == yw_win_voice_coord_rehook_timer_active(pstCoord));
+
+  /* 第 4~6 次失败：封顶 3u 且主动停用定时器（KillTimer 已生效） */
+  yw_win_voice_coord_on_rehook_result(pstCoord, 0);
+  YW_TEST_ASSERT(3u == yw_win_voice_coord_rehook_retries_get(pstCoord));
+  YW_TEST_ASSERT(0 == yw_win_voice_coord_rehook_timer_active(pstCoord));
+  if (NULL != hwndHost)
+  {
+    YW_TEST_ASSERT(FALSE == KillTimer(hwndHost, YW_VOICE_REHOOK_TIMER_ID));
+  }
+  yw_win_voice_coord_on_rehook_result(pstCoord, 0);
+  yw_win_voice_coord_on_rehook_result(pstCoord, 0);
+  YW_TEST_ASSERT(3u == yw_win_voice_coord_rehook_retries_get(pstCoord));
+  YW_TEST_ASSERT(0 == yw_win_voice_coord_rehook_timer_active(pstCoord));
+
+  /* 成功回调归零 0u，并验证活跃定时器可被成功回调 KillTimer 停用 */
+  yw_win_voice_coord_on_rehook_result(pstCoord, 1);
+  YW_TEST_ASSERT(0u == yw_win_voice_coord_rehook_retries_get(pstCoord));
+  YW_TEST_ASSERT(0 == yw_win_voice_coord_rehook_timer_active(pstCoord));
+
+  yw_win_voice_coord_on_rehook_result(pstCoord, 0);
+  YW_TEST_ASSERT(1u == yw_win_voice_coord_rehook_retries_get(pstCoord));
+  YW_TEST_ASSERT(1 == yw_win_voice_coord_rehook_timer_active(pstCoord));
+  yw_win_voice_coord_on_rehook_result(pstCoord, 1);
+  YW_TEST_ASSERT(0u == yw_win_voice_coord_rehook_retries_get(pstCoord));
+  YW_TEST_ASSERT(0 == yw_win_voice_coord_rehook_timer_active(pstCoord));
+  if (NULL != hwndHost)
+  {
+    YW_TEST_ASSERT(FALSE == KillTimer(hwndHost, YW_VOICE_REHOOK_TIMER_ID));
+  }
+
+  u64T0 = GetTickCount64();
+  yw_win_voice_coord_destroy(pstCoord);
+  YW_TEST_ASSERT((GetTickCount64() - u64T0) < 1800u);
+  if (NULL != hwndHost)
+  {
+    (void)DestroyWindow(hwndHost);
+  }
+  return 0;
+}
+#endif
+
+/* TC-108-04: yw_shell_p1_decode_cand_page 解析 YW_T_LANG 与旧帧缺省 0 兼容 */
+static int test_tc108_04_cand_page_lang_tlv_and_compat(void)
+{
+  uint8 au8Wire[512];
+  dm_tlv_wr_st stWr;
+  yw_shell_p1_cand_page_st stPage;
+
+  /* 1. 携带 YW_T_LANG=ZH 的候选页 */
+  dm_tlv_wr_init(&stWr, au8Wire, sizeof(au8Wire));
+  YW_TEST_ASSERT(0 == dm_tlv_put_u8(&stWr, YW_T_HANDLED, 1u));
+  YW_TEST_ASSERT(0 == dm_tlv_put_str(&stWr, YW_T_PREEDIT, "yiwei"));
+  YW_TEST_ASSERT(0 == dm_tlv_put_str(&stWr, YW_T_CAND_TEXT, "一苇"));
+  YW_TEST_ASSERT(0 == dm_tlv_put_u8(&stWr, YW_T_CAND_KIND, (uint8)YW_CAND_KIND_RIME));
+  YW_TEST_ASSERT(0 == dm_tlv_put_u8(&stWr, YW_T_LANG, YW_WIN_LANG_ZH));
+  YW_TEST_ASSERT(0 == yw_shell_p1_decode_cand_page(au8Wire, dm_tlv_wr_len(&stWr), &stPage));
+  YW_TEST_ASSERT(1u == stPage.u8Handled);
+  YW_TEST_ASSERT(1u == stPage.u8Count);
+  YW_TEST_ASSERT(YW_WIN_LANG_ZH == stPage.u8Lang);
+
+  /* 2. EN 快路径回包携带 YW_T_LANG=EN */
+  dm_tlv_wr_init(&stWr, au8Wire, sizeof(au8Wire));
+  YW_TEST_ASSERT(0 == dm_tlv_put_u8(&stWr, YW_T_HANDLED, 0u));
+  YW_TEST_ASSERT(0 == dm_tlv_put_u8(&stWr, YW_T_LANG, YW_WIN_LANG_EN));
+  YW_TEST_ASSERT(0 == yw_shell_p1_decode_cand_page(au8Wire, dm_tlv_wr_len(&stWr), &stPage));
+  YW_TEST_ASSERT(0u == stPage.u8Handled);
+  YW_TEST_ASSERT(YW_WIN_LANG_EN == stPage.u8Lang);
+
+  /* 3. 旧帧未携带 YW_T_LANG：缺省解码为 0 不破坏兼容 */
+  dm_tlv_wr_init(&stWr, au8Wire, sizeof(au8Wire));
+  YW_TEST_ASSERT(0 == dm_tlv_put_u8(&stWr, YW_T_HANDLED, 1u));
+  YW_TEST_ASSERT(0 == dm_tlv_put_str(&stWr, YW_T_PREEDIT, "ni"));
+  YW_TEST_ASSERT(0 == yw_shell_p1_decode_cand_page(au8Wire, dm_tlv_wr_len(&stWr), &stPage));
+  YW_TEST_ASSERT(0u == stPage.u8Lang);
+  YW_TEST_ASSERT(0 == strcmp(stPage.acPreedit, "ni"));
+  return 0;
+}
+
 int main(void)
 {
   if (0 != test_vk_mapping_and_hotkey_codec())
@@ -3793,6 +4088,24 @@ int main(void)
   {
     return 1;
   }
-  printf("PASS test_win_proto: all 37 suites (TC-L1-01..03 + TC-L1-10..14 + TSF/mod_resp/FAIL_OPEN/ShiftFSM/FKey/HotkeyRec/RemoteASR/YW032/YW046/YW039/YW040/YW036/YW043/YW047/YW051/YW052/YW038/YW044/YW053/YW065/YW066x3/YW068/YW069/YW075/YW077/Slice1/YW090/YW106) passed\n");
+  if (0 != test_tc108_01_hook_cfg_pack_unpack())
+  {
+    return 1;
+  }
+  if (0 != test_tc108_02_shift_fsm_self_heal_and_repeat())
+  {
+    return 1;
+  }
+#if defined(_WIN32)
+  if (0 != test_tc108_03_win32_hook_thread_lifecycle())
+  {
+    return 1;
+  }
+#endif
+  if (0 != test_tc108_04_cand_page_lang_tlv_and_compat())
+  {
+    return 1;
+  }
+  printf("PASS test_win_proto: all 41 suites (TC-L1-01..03 + TC-L1-10..14 + TSF/mod_resp/FAIL_OPEN/ShiftFSM/FKey/HotkeyRec/RemoteASR/YW032/YW046/YW039/YW040/YW036/YW043/YW047/YW051/YW052/YW038/YW044/YW053/YW065/YW066x3/YW068/YW069/YW075/YW077/Slice1/YW090/YW106/TC-108-01..04) passed\n");
   return 0;
 }

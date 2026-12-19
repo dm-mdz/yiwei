@@ -8299,11 +8299,13 @@ static void test_yw104_mac_synthetic_key_closed_sequence_and_guards(void)
                  uSteps[1].type == kCGEventFlagsChanged && uSteps[1].vk == kVK_Command &&
                  uSteps[1].flags == 0x00040001u);
 
-    /* 场景 4: 15ms 窗口内用户物理按下同一 L_Cmd(55) -> 跳过其 FlagsChanged(up)，经实发射器验证 */
+    /* 场景 4（YW-107 修订）: 15ms 窗口内 HID 出现 L_Cmd(55) 升格 -> 无条件发出
+     * Session FlagsChanged(55, up, 0) 并紧跟条件 HID 兜底 FlagsChanged(55, up, 0)，总计 5 步闭合 */
     t_yw104_captured_ev_st cap[8];
     memset(cap, 0, sizeof(cap));
     __block NSUInteger cnt = 0u;
     t_yw104_captured_ev_st *capPtr = cap;
+    __block __weak YWMacSynthCgEmitBlock weakFollow = nil;
     YWMacSynthCgEmitBlock followEmit = ^(CGEventTapLocation tap, CGEventRef ev) {
       if (cnt < 8u && ev != NULL)
       {
@@ -8311,26 +8313,41 @@ static void test_yw104_mac_synthetic_key_closed_sequence_and_guards(void)
         capPtr[cnt].type = CGEventGetType(ev);
         capPtr[cnt].vk = (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
         capPtr[cnt].flags = CGEventGetFlags(ev);
+        capPtr[cnt].isSynthetic = yw_mac_is_synthetic_tap_event(ev);
       }
       cnt++;
+      if (tap == kCGHIDEventTap && ev != NULL && CGEventGetType(ev) == kCGEventFlagsChanged &&
+          (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode) == kVK_Command)
+      {
+        YWMacSynthCgEmitBlock cur = weakFollow;
+        yw_mac_set_synthetic_cg_emitter_for_testing(cur, @(YWMacPhysModNone), @YES);
+      }
     };
+    weakFollow = followEmit;
     yw_mac_set_synthetic_cg_emitter_for_testing(
         ^(CGEventTapLocation tap, CGEventRef ev) {
           followEmit(tap, ev);
           if (ev != NULL && CGEventGetType(ev) == kCGEventKeyDown)
           {
-            /* 模拟 holdMs 窗口期间用户物理按下左 Command */
+            /* 模拟 holdMs 窗口期间跨进程事件触发 HID 左 Command 升格 */
             yw_mac_set_synthetic_cg_emitter_for_testing(followEmit, @(YWMacPhysModLCmd), @YES);
           }
         },
         @(YWMacPhysModNone), @YES);
     (void)yw_mac_post_synthetic_key_hold((uint16_t)kVK_ANSI_V, kCGEventFlagMaskCommand, 15, nil);
-    t_yw104_pump_until_count(&cnt, 3u, 300);
-    t_yw104_pump_ms(20);
-    BOOL s4Ok = (cnt == 3u && cap[0].type == kCGEventFlagsChanged && cap[0].vk == kVK_Command &&
-                 cap[1].type == kCGEventKeyDown && cap[1].vk == kVK_ANSI_V &&
-                 cap[2].type == kCGEventKeyUp && cap[2].vk == kVK_ANSI_V);
-    t_check("YW-104-T5: physical mod preservation & concurrent physical press skips mod up",
+    t_yw104_pump_until_count(&cnt, 5u, 300);
+    t_yw104_wait_in_flight_idle(300);
+    yw_mac_set_synthetic_cg_emitter_for_testing(nil, nil, nil);
+    BOOL s4Ok = (cnt == 5u && cap[0].tap == kCGSessionEventTap &&
+                 cap[0].type == kCGEventFlagsChanged && cap[0].vk == kVK_Command &&
+                 cap[1].tap == kCGSessionEventTap && cap[1].type == kCGEventKeyDown &&
+                 cap[1].vk == kVK_ANSI_V && cap[2].tap == kCGSessionEventTap &&
+                 cap[2].type == kCGEventKeyUp && cap[2].vk == kVK_ANSI_V &&
+                 cap[3].tap == kCGSessionEventTap && cap[3].type == kCGEventFlagsChanged &&
+                 cap[3].vk == kVK_Command && cap[3].flags == 0u && cap[3].isSynthetic &&
+                 cap[4].tap == kCGHIDEventTap && cap[4].type == kCGEventFlagsChanged &&
+                 cap[4].vk == kVK_Command && cap[4].flags == 0u && cap[4].isSynthetic);
+    t_check("YW-104-T5: physical mod preservation & HID escalation unconditionally releases + cleans",
             s1Ok && s2Ok && s3Ok && s4Ok);
   }
 
@@ -8498,6 +8515,337 @@ static void test_yw104_mac_synthetic_key_closed_sequence_and_guards(void)
   t_yw104_release_captured(t1Evs, (t1Count < 8u) ? t1Count : 8u);
   t_yw104_release_captured(t2OptEvs, (t2OptCount < 8u) ? t2OptCount : 8u);
   [isoPb releaseGlobally];
+}
+
+static void test_yw107_mac_synthetic_mod_unconditional_release_and_hid_cleanup(void)
+{
+  t_yw104_wait_in_flight_idle(300);
+
+  /* ---- YW-107-T1: 纯函数 up_steps 无条件释放矩阵 ---- */
+  {
+    yw_mac_synth_event_step_st uSteps[6];
+
+    /* 1) 单键 ⌘V 升格 */
+    size_t n1 = yw_mac_plan_synthetic_key_up_steps(
+        (uint16_t)kVK_ANSI_V, kCGEventFlagMaskCommand, YWMacPhysModNone, YWMacPhysModLCmd,
+        YWMacPhysModLCmd, uSteps);
+    BOOL c1Ok = (n1 == 2u && uSteps[0].type == kCGEventKeyUp && uSteps[0].vk == kVK_ANSI_V &&
+                 uSteps[0].flags == 0x00100008u && uSteps[1].type == kCGEventFlagsChanged &&
+                 uSteps[1].vk == kVK_Command && !uSteps[1].keyDown && uSteps[1].flags == 0u);
+
+    /* 2) 多键 ⌘⇧Z 升格 + 窗内新按 L_Ctrl */
+    uint8_t added2 = (uint8_t)(YWMacPhysModLShift | YWMacPhysModLCmd);
+    uint8_t rel2 = (uint8_t)(YWMacPhysModLCtrl | YWMacPhysModLShift | YWMacPhysModLCmd);
+    size_t n2 = yw_mac_plan_synthetic_key_up_steps(
+        (uint16_t)kVK_ANSI_Z, (kCGEventFlagMaskCommand | kCGEventFlagMaskShift), YWMacPhysModNone,
+        added2, rel2, uSteps);
+    BOOL c2Ok = (n2 == 3u && uSteps[0].type == kCGEventKeyUp && uSteps[0].vk == kVK_ANSI_Z &&
+                 uSteps[0].flags == 0x0012000au && uSteps[1].type == kCGEventFlagsChanged &&
+                 uSteps[1].vk == kVK_Command && !uSteps[1].keyDown &&
+                 uSteps[1].flags == 0x00060003u && uSteps[2].type == kCGEventFlagsChanged &&
+                 uSteps[2].vk == kVK_Shift && !uSteps[2].keyDown && uSteps[2].flags == 0x00040001u);
+
+    /* 3) 物理已按 R_Cmd -> added=0 -> 1 步，零 FlagsChanged */
+    size_t n3 = yw_mac_plan_synthetic_key_up_steps(
+        (uint16_t)kVK_ANSI_V, kCGEventFlagMaskCommand, YWMacPhysModRCmd, YWMacPhysModNone,
+        YWMacPhysModRCmd, uSteps);
+    BOOL c3Ok = (n3 == 1u && uSteps[0].type == kCGEventKeyUp && uSteps[0].vk == kVK_ANSI_V &&
+                 uSteps[0].flags == 0x00100010u);
+
+    /* 4) 物理已按 L_Shift + L_Cmd 升格 -> 2 步且保留 L_Shift (0x00020002) */
+    size_t n4 = yw_mac_plan_synthetic_key_up_steps(
+        (uint16_t)kVK_ANSI_V, kCGEventFlagMaskCommand, YWMacPhysModLShift, YWMacPhysModLCmd,
+        (uint8_t)(YWMacPhysModLShift | YWMacPhysModLCmd), uSteps);
+    BOOL c4Ok = (n4 == 2u && uSteps[0].type == kCGEventKeyUp && uSteps[0].vk == kVK_ANSI_V &&
+                 uSteps[0].flags == 0x00100008u && uSteps[1].type == kCGEventFlagsChanged &&
+                 uSteps[1].vk == kVK_Command && !uSteps[1].keyDown &&
+                 uSteps[1].flags == 0x00020002u);
+
+    t_check("YW-107-T1: plan_synthetic_key_up_steps unconditionally releases addedMask matrix",
+            c1Ok && c2Ok && c3Ok && c4Ok);
+  }
+
+  /* ---- YW-107-T2: 纯函数 hid_cleanup_steps 5 场景矩阵 ---- */
+  {
+    yw_mac_synth_event_step_st hSteps[4];
+
+    /* 1) 未升格 -> 0 步 */
+    size_t n1 = yw_mac_plan_synthetic_hid_cleanup_steps(YWMacPhysModNone, YWMacPhysModLCmd,
+                                                        YWMacPhysModNone, hSteps);
+    BOOL c1Ok = (n1 == 0u);
+
+    /* 2) 单键 L_Cmd 升格 -> 1 步 FlagsChanged(55, 0) */
+    size_t n2 = yw_mac_plan_synthetic_hid_cleanup_steps(YWMacPhysModNone, YWMacPhysModLCmd,
+                                                        YWMacPhysModLCmd, hSteps);
+    BOOL c2Ok = (n2 == 1u && hSteps[0].type == kCGEventFlagsChanged &&
+                 hSteps[0].vk == kVK_Command && !hSteps[0].keyDown && hSteps[0].flags == 0u);
+
+    /* 3) 物理 L_Shift + L_Cmd 升格 -> 1 步且保留 L_Shift (0x00020002) */
+    size_t n3 = yw_mac_plan_synthetic_hid_cleanup_steps(
+        YWMacPhysModLShift, YWMacPhysModLCmd, (uint8_t)(YWMacPhysModLShift | YWMacPhysModLCmd),
+        hSteps);
+    BOOL c3Ok = (n3 == 1u && hSteps[0].type == kCGEventFlagsChanged &&
+                 hSteps[0].vk == kVK_Command && !hSteps[0].keyDown &&
+                 hSteps[0].flags == 0x00020002u);
+
+    /* 4) 窗内新按 L_Ctrl + L_Cmd 升格 -> 1 步且保留 L_Ctrl (0x00040001) */
+    size_t n4 = yw_mac_plan_synthetic_hid_cleanup_steps(
+        YWMacPhysModNone, YWMacPhysModLCmd, (uint8_t)(YWMacPhysModLCtrl | YWMacPhysModLCmd),
+        hSteps);
+    BOOL c4Ok = (n4 == 1u && hSteps[0].type == kCGEventFlagsChanged &&
+                 hSteps[0].vk == kVK_Command && !hSteps[0].keyDown &&
+                 hSteps[0].flags == 0x00040001u);
+
+    /* 5) ⌘⇧Z 双键升格 -> 2 步 LIFO: Cmd(55)->LShift, Shift(56)->0 */
+    uint8_t dual = (uint8_t)(YWMacPhysModLShift | YWMacPhysModLCmd);
+    size_t n5 =
+        yw_mac_plan_synthetic_hid_cleanup_steps(YWMacPhysModNone, dual, dual, hSteps);
+    BOOL c5Ok = (n5 == 2u && hSteps[0].type == kCGEventFlagsChanged &&
+                 hSteps[0].vk == kVK_Command && !hSteps[0].keyDown &&
+                 hSteps[0].flags == 0x00020002u && hSteps[1].type == kCGEventFlagsChanged &&
+                 hSteps[1].vk == kVK_Shift && !hSteps[1].keyDown && hSteps[1].flags == 0u);
+
+    t_check("YW-107-T2: plan_synthetic_hid_cleanup_steps 5-scenario matrix",
+            c1Ok && c2Ok && c3Ok && c4Ok && c5Ok);
+  }
+
+  /* ---- YW-107-T3: 端到端阶段 1 立即 HID 清理 + 阶段 2 幂等零重发 ---- */
+  t_yw104_captured_ev_st t3Cap[8];
+  memset(t3Cap, 0, sizeof(t3Cap));
+  __block NSUInteger t3Cnt = 0u;
+  {
+    t_yw104_captured_ev_st *capPtr = t3Cap;
+    __block __weak YWMacSynthCgEmitBlock weakT3Emit = nil;
+    YWMacSynthCgEmitBlock t3Emit = ^(CGEventTapLocation tap, CGEventRef ev) {
+      if (t3Cnt < 8u && ev != NULL)
+      {
+        capPtr[t3Cnt].tap = tap;
+        capPtr[t3Cnt].type = CGEventGetType(ev);
+        capPtr[t3Cnt].vk = (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
+        capPtr[t3Cnt].flags = CGEventGetFlags(ev);
+        capPtr[t3Cnt].userData = CGEventGetIntegerValueField(ev, kCGEventSourceUserData);
+        capPtr[t3Cnt].isSynthetic = yw_mac_is_synthetic_tap_event(ev);
+        capPtr[t3Cnt].retainedEv = (CGEventRef)CFRetain(ev);
+      }
+      t3Cnt++;
+      if (ev != NULL && tap == kCGSessionEventTap && CGEventGetType(ev) == kCGEventKeyDown)
+      {
+        YWMacSynthCgEmitBlock cur = weakT3Emit;
+        yw_mac_set_synthetic_cg_emitter_for_testing(cur, @(YWMacPhysModLCmd), @YES);
+      }
+      else if (ev != NULL && tap == kCGHIDEventTap &&
+               (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode) == kVK_Command)
+      {
+        YWMacSynthCgEmitBlock cur = weakT3Emit;
+        yw_mac_set_synthetic_cg_emitter_for_testing(cur, @(YWMacPhysModNone), @YES);
+      }
+    };
+    weakT3Emit = t3Emit;
+    yw_mac_set_synthetic_cg_emitter_for_testing(t3Emit, @(YWMacPhysModNone), @YES);
+    BOOL posted =
+        yw_mac_post_synthetic_key_hold((uint16_t)kVK_ANSI_V, kCGEventFlagMaskCommand, 15, nil);
+    t_yw104_pump_ms(15 + 60);
+    t_yw104_wait_in_flight_idle(300);
+    yw_mac_set_synthetic_cg_emitter_for_testing(nil, nil, nil);
+
+    BOOL t3Ok = (posted && t3Cnt == 5u && !yw_mac_is_synthetic_key_in_flight() &&
+                 t3Cap[3].tap == kCGSessionEventTap && t3Cap[3].type == kCGEventFlagsChanged &&
+                 t3Cap[3].vk == kVK_Command && t3Cap[3].flags == 0u && t3Cap[3].isSynthetic &&
+                 t3Cap[4].tap == kCGHIDEventTap && t3Cap[4].type == kCGEventFlagsChanged &&
+                 t3Cap[4].vk == kVK_Command && t3Cap[4].flags == 0u && t3Cap[4].isSynthetic);
+    t_check("YW-107-T3: phase-1 immediate HID cleanup & phase-2 idempotent zero resend", t3Ok);
+  }
+
+  /* ---- YW-107-T4: 端到端阶段 2 (+15ms) 晚到升格竞态兜底（全程在 in_flight 保护期内） ---- */
+  {
+    t_yw104_captured_ev_st cap[8];
+    memset(cap, 0, sizeof(cap));
+    __block NSUInteger cnt = 0u;
+    __block BOOL inFlightAtPhase2 = NO;
+    __block NSUInteger countRightAfterStep4 = 0u;
+    t_yw104_captured_ev_st *capPtr = cap;
+    __block __weak YWMacSynthCgEmitBlock weakT4Emit = nil;
+    YWMacSynthCgEmitBlock t4Emit = ^(CGEventTapLocation tap, CGEventRef ev) {
+      if (cnt < 8u && ev != NULL)
+      {
+        capPtr[cnt].tap = tap;
+        capPtr[cnt].type = CGEventGetType(ev);
+        capPtr[cnt].vk = (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
+        capPtr[cnt].flags = CGEventGetFlags(ev);
+        capPtr[cnt].isSynthetic = yw_mac_is_synthetic_tap_event(ev);
+      }
+      cnt++;
+      if (cnt == 4u && tap == kCGSessionEventTap && ev != NULL &&
+          CGEventGetType(ev) == kCGEventFlagsChanged && CGEventGetFlags(ev) == 0u)
+      {
+        countRightAfterStep4 = cnt;
+        /* 模拟 Session UP 发出后 0.2ms IPC 晚到升格 */
+        YWMacSynthCgEmitBlock cur = weakT4Emit;
+        yw_mac_set_synthetic_cg_emitter_for_testing(cur, @(YWMacPhysModLCmd), @YES);
+      }
+      else if (tap == kCGHIDEventTap && ev != NULL &&
+               (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode) == kVK_Command)
+      {
+        inFlightAtPhase2 = yw_mac_is_synthetic_key_in_flight();
+        YWMacSynthCgEmitBlock cur = weakT4Emit;
+        yw_mac_set_synthetic_cg_emitter_for_testing(cur, @(YWMacPhysModNone), @YES);
+      }
+    };
+    weakT4Emit = t4Emit;
+    yw_mac_set_synthetic_cg_emitter_for_testing(t4Emit, @(YWMacPhysModNone), @YES);
+    BOOL posted =
+        yw_mac_post_synthetic_key_hold((uint16_t)kVK_ANSI_V, kCGEventFlagMaskCommand, 15, nil);
+    t_yw104_pump_until_count(&cnt, 4u, 300);
+    BOOL cnt4Immediately = (countRightAfterStep4 == 4u && cnt == 4u);
+    t_yw104_pump_until_count(&cnt, 5u, 120);
+    BOOL cnt5AfterRecheck = (cnt == 5u && inFlightAtPhase2);
+    t_yw104_wait_in_flight_idle(300);
+    yw_mac_set_synthetic_cg_emitter_for_testing(nil, nil, nil);
+
+    BOOL t4Ok = (posted && cnt4Immediately && cnt5AfterRecheck && cnt == 5u &&
+                 !yw_mac_is_synthetic_key_in_flight() && cap[4].tap == kCGHIDEventTap &&
+                 cap[4].type == kCGEventFlagsChanged && cap[4].vk == kVK_Command &&
+                 cap[4].flags == 0u && cap[4].isSynthetic);
+    t_check("YW-107-T4: phase-2 +15ms recheck catches late HID escalation inside in_flight shield",
+            t4Ok);
+  }
+
+  /* ---- YW-107-T5: 同键并发重叠 g_synthModHoldCount 防误伤 ---- */
+  {
+    __block NSUInteger sessionCmdUpCount = 0u;
+    __block NSUInteger hidCmdUpCount = 0u;
+    __block __weak YWMacSynthCgEmitBlock weakT5Emit = nil;
+    YWMacSynthCgEmitBlock t5Emit = ^(CGEventTapLocation tap, CGEventRef ev) {
+      if (ev == NULL)
+      {
+        return;
+      }
+      if (CGEventGetType(ev) == kCGEventFlagsChanged &&
+          (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode) == kVK_Command &&
+          CGEventGetFlags(ev) == 0u)
+      {
+        if (tap == kCGSessionEventTap)
+        {
+          sessionCmdUpCount++;
+        }
+        else if (tap == kCGHIDEventTap)
+        {
+          hidCmdUpCount++;
+          YWMacSynthCgEmitBlock cur = weakT5Emit;
+          yw_mac_set_synthetic_cg_emitter_for_testing(cur, @(YWMacPhysModNone), @YES);
+        }
+      }
+    };
+    weakT5Emit = t5Emit;
+    yw_mac_set_synthetic_cg_emitter_for_testing(t5Emit, @(YWMacPhysModNone), @YES);
+    /* t=0 发 #1 (⌘Z, hold=12ms)，t=5ms 发 #2 (⌘Z, hold=55ms)，并发期间置 HID 升格态 */
+    BOOL p1 =
+        yw_mac_post_synthetic_key_hold((uint16_t)kVK_ANSI_Z, kCGEventFlagMaskCommand, 12, nil);
+    t_yw104_pump_ms(5);
+    BOOL p2 =
+        yw_mac_post_synthetic_key_hold((uint16_t)kVK_ANSI_Z, kCGEventFlagMaskCommand, 55, nil);
+    yw_mac_set_synthetic_cg_emitter_for_testing(t5Emit, @(YWMacPhysModLCmd), @YES);
+
+    /* 等待 #1 释放并越过其 +15ms 阶段 2（总计约 t=34ms，仍早于 #2 在 t=60ms 释放） */
+    t_yw104_pump_until_count(&sessionCmdUpCount, 1u, 150);
+    t_yw104_pump_ms(22);
+    BOOL noEarlyHidCleanup = (sessionCmdUpCount == 1u && hidCmdUpCount == 0u);
+
+    /* 等待 #2 释放并完成唯一 1 次 HID 清理与全宽限归零 */
+    t_yw104_pump_until_count(&hidCmdUpCount, 1u, 300);
+    t_yw104_wait_in_flight_idle(300);
+    yw_mac_set_synthetic_cg_emitter_for_testing(nil, nil, nil);
+
+    BOOL t5Ok = (p1 && p2 && noEarlyHidCleanup && sessionCmdUpCount == 2u && hidCmdUpCount == 1u &&
+                 !yw_mac_is_synthetic_key_in_flight());
+    t_check("YW-107-T5: overlapping same-key calls defer HID cleanup via g_synthModHoldCount",
+            t5Ok);
+  }
+
+  /* ---- YW-107-T6: kCGHIDEventTap 兜底事件 CGEventSetType 与 IMKit/Tap 零重入 ---- */
+  {
+    CGEventRef hidEv = (t3Cnt >= 5u) ? t3Cap[4].retainedEv : NULL;
+    BOOL evPropsOk = (hidEv != NULL && CGEventGetType(hidEv) == kCGEventFlagsChanged &&
+                      yw_mac_is_synthetic_tap_event(hidEv));
+
+    YWMacVoiceInjector *spyInj = [[YWMacVoiceInjector alloc] init];
+    __block NSUInteger spyKeyDownHits = 0u;
+    [spyInj installGlobalKeyMonitorWithAxOverride:@NO
+                                           hotkey:yw_mac_hotkey_default()
+                                        onKeyDown:^BOOL(uint16_t vk, NSEventModifierFlags flags,
+                                                        BOOL isRepeat, BOOL canSwallow) {
+                                          (void)vk;
+                                          (void)flags;
+                                          (void)isRepeat;
+                                          (void)canSwallow;
+                                          spyKeyDownHits++;
+                                          return YES;
+                                        }];
+    BOOL tapBypassOk = (hidEv != NULL &&
+                        [spyInj handleTapType:CGEventGetType(hidEv) event:hidEv] == hidEv &&
+                        spyKeyDownHits == 0u);
+    [spyInj removeGlobalKeyMonitor];
+
+    BOOL imkZeroReentryOk = NO;
+    t_mock_srv_st srv;
+    memset(&srv, 0, sizeof(srv));
+    srv.iListenFd = -1;
+    atomic_init(&srv.iStop, 0);
+    atomic_init(&srv.u8Lang, YWMacLangZH);
+    (void)snprintf(srv.acSockPath, sizeof(srv.acSockPath), "/tmp/yw_mac_yw107_%d.sock",
+                   (int)getpid());
+    (void)unlink(srv.acSockPath);
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, srv.acSockPath, strlen(srv.acSockPath) + 1u);
+    if (fd >= 0 && bind(fd, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0 &&
+        listen(fd, 4) == 0)
+    {
+      srv.iListenFd = fd;
+      pthread_create(&srv.stTid, NULL, t_mock_srv_main, &srv);
+
+      NSString *ep = [NSString stringWithUTF8String:srv.acSockPath];
+      YWMacUdsClient *client = [[YWMacUdsClient alloc] initWithEndpoint:ep
+                                                                   role:YW_CLIENT_ROLE_IME_SHELL];
+      [YiweiInputController setSharedImeClientForTesting:client];
+      [YiweiInputController setSecureInputOverrideForTesting:@NO];
+      [YiweiInputController setMicAuthStatusOverrideForTesting:@(AVAuthorizationStatusAuthorized)];
+
+      YWTestMockIMKClient *mockClient = [[YWTestMockIMKClient alloc] init];
+      YiweiInputController *ctrl = [[YiweiInputController alloc] initWithServer:nil
+                                                                       delegate:nil
+                                                                         client:nil];
+      [ctrl activateServer:mockClient];
+
+      NSEvent *hidNs = (hidEv != NULL) ? [NSEvent eventWithCGEvent:hidEv] : nil;
+      BOOL handled = (hidNs != nil) ? [ctrl handleEvent:hidNs client:mockClient] : YES;
+      imkZeroReentryOk = (hidNs != nil && !handled && atomic_load(&srv.iModEventCount) == 0 &&
+                          atomic_load(&srv.iVoiceStartCount) == 0 && !ctrl.isVoiceActive);
+
+      [ctrl deactivateServer:mockClient];
+      [YiweiInputController setMicAuthStatusOverrideForTesting:nil];
+      [YiweiInputController setSecureInputOverrideForTesting:nil];
+      [YiweiInputController setSharedImeClientForTesting:nil];
+      atomic_store(&srv.iStop, 1);
+      pthread_join(srv.stTid, NULL);
+      close(srv.iListenFd);
+      (void)unlink(srv.acSockPath);
+    }
+    else if (fd >= 0)
+    {
+      close(fd);
+    }
+
+    t_check("YW-107-T6: HID cleanup CGEventSetType & zero reentry on CGEventTap and IMKit",
+            evPropsOk && tapBypassOk && imkZeroReentryOk);
+  }
+
+  t_yw104_wait_in_flight_idle(300);
+  yw_mac_set_synthetic_cg_emitter_for_testing(nil, nil, nil);
+  t_yw104_release_captured(t3Cap, (t3Cnt < 8u) ? t3Cnt : 8u);
 }
 
 static void t_yw106_pump_main_until(BOOL (^cond)(void), int maxMs)
@@ -8893,6 +9241,7 @@ int main(void)
     test_yw083_mac_ask_cancel_main_thread_and_peer_guard();
     test_mac_multiscreen_voice_and_orb_recovery();
     test_yw104_mac_synthetic_key_closed_sequence_and_guards();
+    test_yw107_mac_synthetic_mod_unconditional_release_and_hid_cleanup();
     test_yw106_orb_toolbox_menu_and_capture_bridge();
 
     printf("test_mac_shell: %d passed, %d failed\n", g_iPass, g_iFail);

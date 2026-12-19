@@ -197,8 +197,8 @@ void yw_win_pipe_arm_wait(dm_io yw_win_pipe_st *pstPipe)
   {
     return;
   }
-  /* 若预取缓存里已有待处理字节，立即投递唤醒消息而不重新阻塞等待 */
-  if (pstPipe->uPrefetchOff < pstPipe->uPrefetchLen)
+  /* 若预取缓存里已有待处理字节或已锁存异步断连错误，立即投递唤醒消息而不重新阻塞等待 */
+  if ((pstPipe->uPrefetchOff < pstPipe->uPrefetchLen) || (0 != pstPipe->bAsyncErr))
   {
     (void)PostMessageW(pstPipe->hwndWake, pstPipe->uMsgWake, 0u, 0);
     return;
@@ -215,8 +215,13 @@ void yw_win_pipe_arm_wait(dm_io yw_win_pipe_st *pstPipe)
     if (dwRead > 0u)
     {
       yw__win_pipe_stash_prefetch(pstPipe, pstPipe->au8AsyncBuf, (size_t)dwRead);
-      (void)PostMessageW(pstPipe->hwndWake, pstPipe->uMsgWake, 0u, 0);
     }
+    else
+    {
+      pstPipe->bAsyncErr = 1;
+    }
+    /* 同步读到字节或同步 EOF (0 == dwRead) 均投递唤醒，防异步监听静默熄火 */
+    (void)PostMessageW(pstPipe->hwndWake, pstPipe->uMsgWake, 0u, 0);
     return;
   }
   if (ERROR_IO_PENDING == GetLastError())
@@ -224,6 +229,12 @@ void yw_win_pipe_arm_wait(dm_io yw_win_pipe_st *pstPipe)
     pstPipe->bAsyncReadPending = 1;
     pstPipe->bAsyncArmed = 1;
     SetThreadpoolWait(pstPipe->pTpWait, pstPipe->hAsyncEvt, NULL);
+  }
+  else
+  {
+    /* 非 ERROR_IO_PENDING 断连错误锁存并投递唤醒，确保单次唤醒即收敛断连状态 */
+    pstPipe->bAsyncErr = 1;
+    (void)PostMessageW(pstPipe->hwndWake, pstPipe->uMsgWake, 0u, 0);
   }
   return;
 }
@@ -261,6 +272,7 @@ static void yw__win_pipe_close(dm_io void *pvOs)
   }
   pstPipe->uPrefetchOff = 0u;
   pstPipe->uPrefetchLen = 0u;
+  pstPipe->bAsyncErr = 0;
   return;
 }
 
@@ -299,6 +311,7 @@ static int yw__win_pipe_connect(dm_io void *pvOs, dm_in const char *pcEndpoint,
       pstPipe->hPipe = hPipe;
       pstPipe->uPrefetchOff = 0u;
       pstPipe->uPrefetchLen = 0u;
+      pstPipe->bAsyncErr = 0;
       return DM_PLUG_OK;
     }
 
@@ -454,6 +467,11 @@ static int yw__win_pipe_poll_read(dm_io void *pvOs, dm_out uint8 *pu8Buf, dm_in 
     *puRead = uCopy;
     return DM_PLUG_OK;
   }
+  if ((0u == pstPipe->uPrefetchLen) && (0 != pstPipe->bAsyncErr))
+  {
+    pstPipe->bAsyncErr = 0;
+    return DM_PLUG_ERR_NOT_CON;
+  }
 
   /* 2. u32TimeoutMs == 0 表示非阻塞探查（来自 pump_notify），先 PeekNamedPipe 避免卡顿 */
   if (0u == u32TimeoutMs)
@@ -517,6 +535,7 @@ int yw_win_pipe_init(dm_out yw_win_pipe_st *pstPipe, dm_out yw_shell_io_ops_st *
   }
   memset(pstPipe, 0, sizeof(*pstPipe));
   pstPipe->hPipe = INVALID_HANDLE_VALUE;
+  pstPipe->bAsyncErr = 0;
 
   pstPipe->hWriteEvt = CreateEventW(NULL, TRUE, FALSE, NULL);
   pstPipe->hReadEvt = CreateEventW(NULL, TRUE, FALSE, NULL);

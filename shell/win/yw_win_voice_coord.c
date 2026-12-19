@@ -28,8 +28,62 @@
 #define YW__VC_VK_LSHIFT 0xA0u
 #define YW__VC_VK_RSHIFT 0xA1u
 #define YW__VC_SHIFT_TAP_MAX_MS YW_WIN_SHIFT_TAP_MAX_MS
+#define YW__VC_SHIFT_STALE_MS 2000u
+#define YW__VC_REHOOK_RETRY_MS 500u
+#define YW__VC_REHOOK_RETRY_MAX 3u
 #define YW__VC_UIA_BUDGET_MS 75u
 #define YW__VC_START_CTX_BUDGET_MS 20u
+
+/* ==================== 纯 C 64 位无锁钩子配置快照编解码 ==================== */
+
+uint64 yw_win_vc_hook_cfg_pack(dm_in const yw_win_vc_hook_cfg_st *pstCfg)
+{
+  uint64 u64W = 0u;
+
+  if (NULL == pstCfg)
+  {
+    return 0u;
+  }
+  if (0u != pstCfg->bEnabled)
+  {
+    u64W |= ((uint64)1u << 0u);
+  }
+  if (0u != pstCfg->bRecording)
+  {
+    u64W |= ((uint64)1u << 1u);
+  }
+  if (0u != pstCfg->bVoiceActive)
+  {
+    u64W |= ((uint64)1u << 2u);
+  }
+  if (0u != pstCfg->bKeyInterrupt)
+  {
+    u64W |= ((uint64)1u << 3u);
+  }
+  u64W |= ((uint64)(pstCfg->u8HkKind & 0x0Fu) << 4u);
+  u64W |= ((uint64)(pstCfg->u8HkModMask & 0x0Fu) << 8u);
+  u64W |= ((uint64)pstCfg->u16HkKeycode << 16u);
+  u64W |= ((uint64)pstCfg->u32ResetGen << 32u);
+  return u64W;
+}
+
+void yw_win_vc_hook_cfg_unpack(dm_in uint64 u64Word, dm_out yw_win_vc_hook_cfg_st *pstOut)
+{
+  if (NULL == pstOut)
+  {
+    return;
+  }
+  memset(pstOut, 0, sizeof(*pstOut));
+  pstOut->bEnabled = (uint8)((u64Word >> 0u) & (uint64)1u);
+  pstOut->bRecording = (uint8)((u64Word >> 1u) & (uint64)1u);
+  pstOut->bVoiceActive = (uint8)((u64Word >> 2u) & (uint64)1u);
+  pstOut->bKeyInterrupt = (uint8)((u64Word >> 3u) & (uint64)1u);
+  pstOut->u8HkKind = (uint8)((u64Word >> 4u) & (uint64)0x0Fu);
+  pstOut->u8HkModMask = (uint8)((u64Word >> 8u) & (uint64)0x0Fu);
+  pstOut->u16HkKeycode = (uint16)((u64Word >> 16u) & (uint64)0xFFFFu);
+  pstOut->u32ResetGen = (uint32)((u64Word >> 32u) & (uint64)0xFFFFFFFFu);
+  return;
+}
 
 /* ==================== 纯 C Shift 单击 / CapsLock 状态机 ==================== */
 
@@ -74,16 +128,27 @@ yw_win_shift_act_et yw_win_shift_fsm_feed(dm_io yw_win_shift_fsm_st *pstFsm, dm_
   {
     if (0 == bIsUp)
     {
-      if (0 == pstFsm->bDown)
+      int bStale = ((0 != pstFsm->bDown) &&
+                    ((u64NowMs < pstFsm->u64LastDownMs) ||
+                     ((u64NowMs - pstFsm->u64LastDownMs) > (uint64)YW__VC_SHIFT_STALE_MS)))
+                       ? 1
+                       : 0;
+      if ((0 == pstFsm->bDown) || (0 != bStale))
       {
         pstFsm->bDown = 1;
         pstFsm->bDirty = 0;
         pstFsm->u8Side = u8Side;
         pstFsm->u64DownMs = u64NowMs;
+        pstFsm->u64LastDownMs = u64NowMs;
       }
       else if (u8Side != pstFsm->u8Side)
       {
         pstFsm->bDirty = 1;
+      }
+      else
+      {
+        /* 同侧短时自动连发：仅刷新最后活跃时间，保留原始 u64DownMs 防长按误切 */
+        pstFsm->u64LastDownMs = u64NowMs;
       }
       return YW_SHIFT_ACT_NONE;
     }
@@ -96,6 +161,7 @@ yw_win_shift_act_et yw_win_shift_fsm_feed(dm_io yw_win_shift_fsm_st *pstFsm, dm_
                        : 0;
       pstFsm->bDown = 0;
       pstFsm->bDirty = 0;
+      pstFsm->u64LastDownMs = 0u;
       if (0 != bClean)
       {
         if (NULL != pu32DurMsOut)
@@ -116,14 +182,23 @@ yw_win_shift_act_et yw_win_shift_fsm_feed(dm_io yw_win_shift_fsm_st *pstFsm, dm_
   {
     if (0 == bIsUp)
     {
-      if (0 == pstFsm->bCapsDown)
+      int bCapsStale =
+          ((0 != pstFsm->bCapsDown) &&
+           ((u64NowMs < pstFsm->u64LastCapsDownMs) ||
+            ((u64NowMs - pstFsm->u64LastCapsDownMs) > (uint64)YW__VC_SHIFT_STALE_MS)))
+              ? 1
+              : 0;
+      if ((0 == pstFsm->bCapsDown) || (0 != bCapsStale))
       {
         pstFsm->bCapsDown = 1;
+        pstFsm->u64LastCapsDownMs = u64NowMs;
         return YW_SHIFT_ACT_CAPS_DOWN;
       }
+      pstFsm->u64LastCapsDownMs = u64NowMs;
       return YW_SHIFT_ACT_NONE;
     }
     pstFsm->bCapsDown = 0;
+    pstFsm->u64LastCapsDownMs = 0u;
   }
   return YW_SHIFT_ACT_NONE;
 }
@@ -230,29 +305,101 @@ static uint32 yw__vc_extract_context_terms(dm_in const wchar_t *pwPreceding, dm_
 /* ==================== Windows 实时全局钩子、UIA 与 Q4 路由 ==================== */
 #if defined(_WIN32)
 
+typedef struct yw__vc_hook_ctx
+{
+  volatile LONG lRefCnt;
+  volatile LONG lHookStop;
+  volatile LONG64 llHookCfgSnap;
+  volatile LONG lHookAlive;
+  HWND hwndHost;
+  HANDLE hHookReadyEvt;
+
+  /* 钩子线程独占状态（仅 yw__vc_hook_thread_proc 与 yw__vc_ll_kb_proc 读写） */
+  HHOOK hKbHook;
+  yw_win_shift_fsm_st stShiftFsm;
+  int bHookSingleModDown;
+  int bHookKeyDown;
+  int bHookEnterDown;
+  int bHookEnterSwallowed;
+  uint32 u32SeenResetGen;
+} yw__vc_hook_ctx_st;
+
 struct yw_win_voice_coord
 {
+  /* 不可变与生命周期句柄（仅主线程读写） */
   HWND hwndHost;
-  HHOOK hKbHook;
+  HANDLE hHookThread;
+  DWORD dwHookTid;
+  yw__vc_hook_ctx_st *pstHookCtx;
+
+  /* 主线程独占状态（仅 UI 线程读写） */
   yw_shell_hk_fsm_st stFsm;
-  yw_win_shift_fsm_st stShiftFsm;
+  yw_win_vc_hook_cfg_st stPubCfg;
   yw_win_voice_arb_st stArb;
   int bComInit;
   IUIAutomation *pUia;
   DWORD dwSelfIntegrity;
-  /* 供 WH_KEYBOARD_LL O(1) 快路径只读快照（仅主线程写） */
-  volatile LONG lHookEnabled;
-  volatile LONG lHookRecording;
-  volatile LONG lHookVoiceActive;
-  volatile LONG lHookKeyInterrupt;
-  volatile LONG lHookSingleModDown;
-  volatile LONG lHookKeyDown;
-  volatile LONG lHookEnterDown;
-  volatile LONG lHookEnterSwallowed;
-  yw_shell_hotkey_st stHookHk;
+  uint8 u8RehookRetries;
+  int bRehookTimerOn;
 };
 
-static yw_win_voice_coord_t *g_pstActiveCoord = NULL;
+static yw__vc_hook_ctx_st *volatile g_pstActiveHookCtx = NULL;
+
+static void yw__vc_hook_ctx_release(dm_io yw__vc_hook_ctx_st *pstCtx)
+{
+  if (NULL == pstCtx)
+  {
+    return;
+  }
+  if (0L == InterlockedDecrement(&pstCtx->lRefCnt))
+  {
+    if (NULL != pstCtx->hHookReadyEvt)
+    {
+      (void)CloseHandle(pstCtx->hHookReadyEvt);
+      pstCtx->hHookReadyEvt = NULL;
+    }
+    free(pstCtx);
+  }
+  return;
+}
+
+static void yw__vc_publish_cfg(dm_io yw_win_voice_coord_t *pstCoord, dm_in int bBumpResetGen)
+{
+  if (NULL == pstCoord)
+  {
+    return;
+  }
+  pstCoord->stPubCfg.bEnabled =
+      ((0 != pstCoord->stFsm.bVoiceEnabled) && (0 == pstCoord->stFsm.bRecordingHk)) ? 1u : 0u;
+  pstCoord->stPubCfg.bRecording = (0 != pstCoord->stFsm.bRecordingHk) ? 1u : 0u;
+  pstCoord->stPubCfg.bVoiceActive =
+      ((0 != pstCoord->stFsm.bVoiceActive) || (0 != pstCoord->stFsm.bVoiceStopping)) ? 1u : 0u;
+  pstCoord->stPubCfg.bKeyInterrupt = (0 != pstCoord->stFsm.bKeyInterrupt) ? 1u : 0u;
+  pstCoord->stPubCfg.u8HkKind = (uint8)(pstCoord->stFsm.stHk.u8Kind & 0x0Fu);
+  pstCoord->stPubCfg.u8HkModMask = (uint8)(pstCoord->stFsm.stHk.u32ModMask & 0x0Fu);
+  pstCoord->stPubCfg.u16HkKeycode = pstCoord->stFsm.stHk.u16Keycode;
+  if (0 != bBumpResetGen)
+  {
+    pstCoord->stPubCfg.u32ResetGen++;
+  }
+  if (NULL != pstCoord->pstHookCtx)
+  {
+    (void)InterlockedExchange64(&pstCoord->pstHookCtx->llHookCfgSnap,
+                                (LONG64)yw_win_vc_hook_cfg_pack(&pstCoord->stPubCfg));
+  }
+  return;
+}
+
+static void yw__vc_hook_reset_local(dm_io yw__vc_hook_ctx_st *pstCtx, dm_in uint32 u32Gen)
+{
+  yw_win_shift_fsm_init(&pstCtx->stShiftFsm);
+  pstCtx->bHookSingleModDown = 0;
+  pstCtx->bHookKeyDown = 0;
+  pstCtx->bHookEnterDown = 0;
+  pstCtx->bHookEnterSwallowed = 0;
+  pstCtx->u32SeenResetGen = u32Gen;
+  return;
+}
 
 static DWORD yw__vc_query_process_integrity(dm_in HANDLE hProc)
 {
@@ -307,12 +454,14 @@ static uint32 yw__vc_query_async_mods(void)
   return u32M;
 }
 
-/* 严格 O(1) 快路径（<10us）：禁止在此调任何 COM / UIA / IPC */
+/* 严格 O(1) 零阻塞专用钩子线程快路径（<10us）：0 IPC/UIA/GDI/SendMessage/锁 */
 static LRESULT CALLBACK yw__vc_ll_kb_proc(int nCode, WPARAM wParam, LPARAM lParam)
 {
-  yw_win_voice_coord_t *pstC = g_pstActiveCoord;
+  yw__vc_hook_ctx_st *pstC = (yw__vc_hook_ctx_st *)InterlockedCompareExchangePointer(
+      (PVOID volatile *)&g_pstActiveHookCtx, NULL, NULL);
 
-  if ((HC_ACTION == nCode) && (NULL != pstC))
+  if ((HC_ACTION == nCode) && (NULL != pstC) &&
+      (0L == InterlockedCompareExchange(&pstC->lHookStop, 0L, 0L)))
   {
     const KBDLLHOOKSTRUCT *pstKb = (const KBDLLHOOKSTRUCT *)lParam;
     int bIsUp = ((WM_KEYUP == wParam) || (WM_SYSKEYUP == wParam)) ? 1 : 0;
@@ -320,10 +469,19 @@ static LRESULT CALLBACK yw__vc_ll_kb_proc(int nCode, WPARAM wParam, LPARAM lPara
 
     if ((NULL != pstKb) && (0 != (bIsDown || bIsUp)))
     {
+      yw_win_vc_hook_cfg_st stCfg;
+      yw_win_vc_hook_cfg_unpack((uint64)InterlockedCompareExchange64(&pstC->llHookCfgSnap, 0, 0),
+                                &stCfg);
+      if (stCfg.u32ResetGen != pstC->u32SeenResetGen)
+      {
+        yw__vc_hook_reset_local(pstC, stCfg.u32ResetGen);
+      }
+
       /* 1. 全局 Shift 单击与 CapsLock 监测（不消费、不跳过 LLKHF_INJECTED，兼容 Edge/Notepad） */
-      if (0 == pstC->lHookRecording)
+      if (0u == stCfg.bRecording)
       {
         int bWasShiftDown = pstC->stShiftFsm.bDown;
+        uint64 u64PrevDownMs = pstC->stShiftFsm.u64DownMs;
         int bMouseClicked = 0;
         uint32 u32ShiftDur = 0u;
         yw_win_shift_act_et eShiftAct = YW_SHIFT_ACT_NONE;
@@ -341,26 +499,28 @@ static LRESULT CALLBACK yw__vc_ll_kb_proc(int nCode, WPARAM wParam, LPARAM lPara
         }
         eShiftAct = yw_win_shift_fsm_feed(&pstC->stShiftFsm, pstKb->vkCode, pstKb->scanCode, bIsUp,
                                           GetTickCount64(), bMouseClicked, &u32ShiftDur);
-        if ((0 == bWasShiftDown) && (0 != pstC->stShiftFsm.bDown))
+        if ((0 != pstC->stShiftFsm.bDown) &&
+            ((0 == bWasShiftDown) || (u64PrevDownMs != pstC->stShiftFsm.u64DownMs)))
         {
           (void)GetAsyncKeyState(VK_LBUTTON);
           (void)GetAsyncKeyState(VK_RBUTTON);
           (void)GetAsyncKeyState(VK_MBUTTON);
         }
-        if ((YW_SHIFT_ACT_TAP_L == eShiftAct) || (YW_SHIFT_ACT_TAP_R == eShiftAct))
+        if (((YW_SHIFT_ACT_TAP_L == eShiftAct) || (YW_SHIFT_ACT_TAP_R == eShiftAct)) &&
+            (NULL != pstC->hwndHost))
         {
-          WPARAM u8Side =
-              (YW_SHIFT_ACT_TAP_R == eShiftAct) ? (WPARAM)YW_WIN_MODK_RSHIFT : (WPARAM)YW_WIN_MODK_LSHIFT;
+          WPARAM u8Side = (YW_SHIFT_ACT_TAP_R == eShiftAct) ? (WPARAM)YW_WIN_MODK_RSHIFT
+                                                            : (WPARAM)YW_WIN_MODK_LSHIFT;
           (void)PostMessageW(pstC->hwndHost, WM_YW_VC_SHIFT_TAP, u8Side, (LPARAM)u32ShiftDur);
         }
-        else if (YW_SHIFT_ACT_CAPS_DOWN == eShiftAct)
+        else if ((YW_SHIFT_ACT_CAPS_DOWN == eShiftAct) && (NULL != pstC->hwndHost))
         {
           (void)PostMessageW(pstC->hwndHost, WM_YW_VC_CAPS_DOWN, 0u, 0);
         }
       }
 
       /* 2. 语音热键拦截快路径（仍过滤 LLKHF_INJECTED） */
-      if ((0 != pstC->lHookEnabled) && (0u == (pstKb->flags & LLKHF_INJECTED)))
+      if ((0u != stCfg.bEnabled) && (0u == (pstKb->flags & LLKHF_INJECTED)))
       {
         int bExt = (0u != (pstKb->flags & LLKHF_EXTENDED)) ? 1 : 0;
         uint16 u16Code = yw_win_vk_to_hotkey_code(pstKb->vkCode, bExt);
@@ -369,47 +529,46 @@ static LRESULT CALLBACK yw__vc_ll_kb_proc(int nCode, WPARAM wParam, LPARAM lPara
         int bNotify = 0;
         int bConsume = 0;
 
-        if ((0 != bIsUp) && (VK_RETURN == pstKb->vkCode) && (0 != pstC->lHookEnterDown))
+        if ((0 != bIsUp) && (VK_RETURN == pstKb->vkCode) && (0 != pstC->bHookEnterDown))
         {
-          pstC->lHookEnterDown = 0;
+          pstC->bHookEnterDown = 0;
           bNotify = 1;
-          if (0 != pstC->lHookEnterSwallowed)
+          if (0 != pstC->bHookEnterSwallowed)
           {
-            pstC->lHookEnterSwallowed = 0;
+            pstC->bHookEnterSwallowed = 0;
             bConsume = 1;
           }
         }
-        else if ((0 != pstC->lHookVoiceActive) && (0 != bIsDown) && (VK_ESCAPE == pstKb->vkCode))
+        else if ((0u != stCfg.bVoiceActive) && (0 != bIsDown) && (VK_ESCAPE == pstKb->vkCode))
         {
           bNotify = 1;
           bConsume = 1;
         }
-        else if ((0 != pstC->lHookVoiceActive) && (0 != bIsDown) && (VK_RETURN == pstKb->vkCode))
+        else if ((0u != stCfg.bVoiceActive) && (0 != bIsDown) && (VK_RETURN == pstKb->vkCode))
         {
           u32Mods = yw__vc_query_async_mods();
           bModsQueried = 1;
           if (0u == (u32Mods & YW_WIN_MOD_ALL_MASK))
           {
-            if (0 == pstC->lHookEnterDown)
+            if (0 == pstC->bHookEnterDown)
             {
-              pstC->lHookEnterDown = 1;
-              pstC->lHookEnterSwallowed = 1;
+              pstC->bHookEnterDown = 1;
+              pstC->bHookEnterSwallowed = 1;
               bNotify = 1;
             }
             bConsume = 1;
           }
-          else if ((YW_SHELL_HK_SINGLE_MOD == pstC->stHookHk.u8Kind) &&
-                   (0 != pstC->lHookSingleModDown))
+          else if ((YW_SHELL_HK_SINGLE_MOD == stCfg.u8HkKind) && (0 != pstC->bHookSingleModDown))
           {
             bNotify = 1;
             bConsume = 0;
           }
         }
-        else if (YW_SHELL_HK_SINGLE_MOD == pstC->stHookHk.u8Kind)
+        else if (YW_SHELL_HK_SINGLE_MOD == stCfg.u8HkKind)
         {
-          if (u16Code == pstC->stHookHk.u16Keycode)
+          if (u16Code == stCfg.u16HkKeycode)
           {
-            if ((0 != bIsDown) && (0 != pstC->lHookSingleModDown))
+            if ((0 != bIsDown) && (0 != pstC->bHookSingleModDown))
             {
               /* 抑制按住单修饰键产生的系统自动连发，避免重置长按计时 */
               bNotify = 0;
@@ -417,20 +576,19 @@ static LRESULT CALLBACK yw__vc_ll_kb_proc(int nCode, WPARAM wParam, LPARAM lPara
             }
             else
             {
-              pstC->lHookSingleModDown = (0 != bIsDown) ? 1 : 0;
+              pstC->bHookSingleModDown = (0 != bIsDown) ? 1 : 0;
               bNotify = 1;
               /* 拦截单修饰语音热键（含右 Alt WM_SYSKEYDOWN/UP），彻底防止激活目标菜单栏 */
               bConsume = 1;
             }
           }
-          else if ((0 != pstC->lHookSingleModDown) && (0 != bIsDown))
+          else if ((0 != pstC->bHookSingleModDown) && (0 != bIsDown))
           {
             /* 组合键其他键（如 Alt+Tab）：异步通知主线程置 bHkDirty，并 100% 放行 */
             bNotify = 1;
             bConsume = 0;
           }
-          else if ((0 != pstC->lHookVoiceActive) && (0 != pstC->lHookKeyInterrupt) &&
-                   (0 != bIsDown))
+          else if ((0u != stCfg.bVoiceActive) && (0u != stCfg.bKeyInterrupt) && (0 != bIsDown))
           {
             u32Mods = yw__vc_query_async_mods();
             bModsQueried = 1;
@@ -441,48 +599,48 @@ static LRESULT CALLBACK yw__vc_ll_kb_proc(int nCode, WPARAM wParam, LPARAM lPara
             }
           }
         }
-        else if (u16Code == pstC->stHookHk.u16Keycode)
+        else if (u16Code == stCfg.u16HkKeycode)
         {
           u32Mods = yw__vc_query_async_mods();
           bModsQueried = 1;
-          if (YW_SHELL_HK_FKEY == pstC->stHookHk.u8Kind)
+          if (YW_SHELL_HK_FKEY == stCfg.u8HkKind)
           {
             if ((0 != bIsDown) && (0u == u32Mods))
             {
-              pstC->lHookKeyDown = 1;
+              pstC->bHookKeyDown = 1;
               bNotify = 1;
               bConsume = 1;
             }
-            else if ((0 != bIsUp) && (0 != pstC->lHookKeyDown))
+            else if ((0 != bIsUp) && (0 != pstC->bHookKeyDown))
             {
-              pstC->lHookKeyDown = 0;
+              pstC->bHookKeyDown = 0;
               bNotify = 1;
               bConsume = 1;
             }
           }
-          else if (YW_SHELL_HK_COMBO == pstC->stHookHk.u8Kind)
+          else if (YW_SHELL_HK_COMBO == stCfg.u8HkKind)
           {
-            if ((0 != bIsDown) && (u32Mods == pstC->stHookHk.u32ModMask))
+            if ((0 != bIsDown) && (u32Mods == (uint32)stCfg.u8HkModMask))
             {
-              pstC->lHookKeyDown = 1;
+              pstC->bHookKeyDown = 1;
               bNotify = 1;
               bConsume = 1;
             }
-            else if ((0 != bIsUp) && (0 != pstC->lHookKeyDown))
+            else if ((0 != bIsUp) && (0 != pstC->bHookKeyDown))
             {
-              pstC->lHookKeyDown = 0;
+              pstC->bHookKeyDown = 0;
               bNotify = 1;
               bConsume = 1;
             }
           }
-          if ((0 == bNotify) && (0 != pstC->lHookVoiceActive) && (0 != pstC->lHookKeyInterrupt) &&
+          if ((0 == bNotify) && (0u != stCfg.bVoiceActive) && (0u != stCfg.bKeyInterrupt) &&
               (0 != bIsDown) && (0 != yw_win_is_voice_interrupt_key(pstKb->vkCode, u32Mods)))
           {
             bNotify = 1;
             bConsume = 0;
           }
         }
-        else if ((0 != pstC->lHookVoiceActive) && (0 != pstC->lHookKeyInterrupt) && (0 != bIsDown))
+        else if ((0u != stCfg.bVoiceActive) && (0u != stCfg.bKeyInterrupt) && (0 != bIsDown))
         {
           u32Mods = yw__vc_query_async_mods();
           bModsQueried = 1;
@@ -493,7 +651,7 @@ static LRESULT CALLBACK yw__vc_ll_kb_proc(int nCode, WPARAM wParam, LPARAM lPara
           }
         }
 
-        if (0 != bNotify)
+        if ((0 != bNotify) && (NULL != pstC->hwndHost))
         {
           if (0 == bModsQueried)
           {
@@ -511,6 +669,95 @@ static LRESULT CALLBACK yw__vc_ll_kb_proc(int nCode, WPARAM wParam, LPARAM lPara
     }
   }
   return CallNextHookEx(NULL, nCode, wParam, lParam);
+}
+
+static int yw__vc_hook_install(dm_io yw__vc_hook_ctx_st *pstCtx)
+{
+  HHOOK hOld = pstCtx->hKbHook;
+  HHOOK hNew = NULL;
+  yw_win_vc_hook_cfg_st stCfg;
+
+  yw_win_vc_hook_cfg_unpack((uint64)InterlockedCompareExchange64(&pstCtx->llHookCfgSnap, 0, 0),
+                            &stCfg);
+  yw__vc_hook_reset_local(pstCtx, stCfg.u32ResetGen);
+  hNew = SetWindowsHookExW(WH_KEYBOARD_LL, yw__vc_ll_kb_proc, NULL, 0u);
+  if (NULL != hOld)
+  {
+    (void)UnhookWindowsHookEx(hOld);
+  }
+  pstCtx->hKbHook = hNew;
+  (void)InterlockedExchange(&pstCtx->lHookAlive, (NULL != hNew) ? 1L : 0L);
+  return (NULL != hNew) ? 1 : 0;
+}
+
+static DWORD WINAPI yw__vc_hook_thread_proc(LPVOID pvParam)
+{
+  yw__vc_hook_ctx_st *pstCtx = (yw__vc_hook_ctx_st *)pvParam;
+  MSG stMsg;
+  int bInstalled = 0;
+
+  if (NULL == pstCtx)
+  {
+    return 0u;
+  }
+  /* 1. 强制建立线程消息队列，保证主线程 PostThreadMessageW 零丢失 */
+  (void)PeekMessageW(&stMsg, NULL, WM_USER, WM_USER, PM_NOREMOVE);
+  /* 2. 若未收到停止标志，发布活跃控制块并挂钩 */
+  if (0L == InterlockedCompareExchange(&pstCtx->lHookStop, 0L, 0L))
+  {
+    (void)InterlockedExchangePointer((PVOID volatile *)&g_pstActiveHookCtx, (PVOID)pstCtx);
+    bInstalled = yw__vc_hook_install(pstCtx);
+  }
+  /* 3. 无论是否已停机均置位就绪事件，唤醒 create 侧等待 */
+  if (NULL != pstCtx->hHookReadyEvt)
+  {
+    (void)SetEvent(pstCtx->hHookReadyEvt);
+  }
+  if ((0L == InterlockedCompareExchange(&pstCtx->lHookStop, 0L, 0L)) && (0 == bInstalled) &&
+      (NULL != pstCtx->hwndHost))
+  {
+    (void)PostMessageW(pstCtx->hwndHost, WM_YW_VC_REHOOK_RES, 0u, 0);
+  }
+
+  /* 4. 仅在未停机时进入消息循环，循环体顶部再核对 lHookStop */
+  if (0L == InterlockedCompareExchange(&pstCtx->lHookStop, 0L, 0L))
+  {
+    while (GetMessageW(&stMsg, NULL, 0u, 0u) > 0)
+    {
+      if (0L != InterlockedCompareExchange(&pstCtx->lHookStop, 0L, 0L))
+      {
+        break;
+      }
+      if (WM_YW_VC_REHOOK == stMsg.message)
+      {
+        int bOk = yw__vc_hook_install(pstCtx);
+        if ((0L == InterlockedCompareExchange(&pstCtx->lHookStop, 0L, 0L)) &&
+            (NULL != pstCtx->hwndHost))
+        {
+          (void)PostMessageW(pstCtx->hwndHost, WM_YW_VC_REHOOK_RES, (0 != bOk) ? 1u : 0u, 0);
+        }
+      }
+      else if (WM_YW_VC_RESET == stMsg.message)
+      {
+        yw_win_vc_hook_cfg_st stCfg;
+        yw_win_vc_hook_cfg_unpack(
+            (uint64)InterlockedCompareExchange64(&pstCtx->llHookCfgSnap, 0, 0), &stCfg);
+        yw__vc_hook_reset_local(pstCtx, stCfg.u32ResetGen);
+      }
+    }
+  }
+
+  /* 5. 退出序：摘钩、清存活态与全局指针，释放钩子线程持有的引用计数 */
+  if (NULL != pstCtx->hKbHook)
+  {
+    (void)UnhookWindowsHookEx(pstCtx->hKbHook);
+    pstCtx->hKbHook = NULL;
+  }
+  (void)InterlockedExchange(&pstCtx->lHookAlive, 0L);
+  (void)InterlockedCompareExchangePointer((PVOID volatile *)&g_pstActiveHookCtx, NULL,
+                                          (PVOID)pstCtx);
+  yw__vc_hook_ctx_release(pstCtx);
+  return 0u;
 }
 
 static void yw__vc_init_uia(dm_io yw_win_voice_coord_t *pstC)
@@ -540,26 +787,55 @@ static void yw__vc_init_uia(dm_io yw_win_voice_coord_t *pstC)
 yw_win_voice_coord_t *yw_win_voice_coord_create(dm_in HWND hwndHost)
 {
   yw_win_voice_coord_t *pstC = (yw_win_voice_coord_t *)calloc(1u, sizeof(*pstC));
+  yw__vc_hook_ctx_st *pstCtx = NULL;
 
   if (NULL == pstC)
   {
     return NULL;
   }
+  pstCtx = (yw__vc_hook_ctx_st *)calloc(1u, sizeof(*pstCtx));
+  if (NULL == pstCtx)
+  {
+    free(pstC);
+    return NULL;
+  }
+  /* 引用计数初值为 2：UI 侧持有 1 份，钩子线程持有 1 份 */
+  pstCtx->lRefCnt = 2L;
+  pstCtx->hwndHost = hwndHost;
+  yw_win_shift_fsm_init(&pstCtx->stShiftFsm);
+
   pstC->hwndHost = hwndHost;
+  pstC->pstHookCtx = pstCtx;
   yw_shell_hk_fsm_init(&pstC->stFsm, NULL);
-  yw_win_shift_fsm_init(&pstC->stShiftFsm);
   yw_win_voice_arb_reset(&pstC->stArb);
   yw_win_voice_coord_set_key_interrupt(pstC, yw_win_voice_key_interrupt_get());
-  pstC->stHookHk = pstC->stFsm.stHk;
   pstC->dwSelfIntegrity = yw__vc_query_process_integrity(GetCurrentProcess());
   yw__vc_init_uia(pstC);
-  g_pstActiveCoord = pstC;
-  pstC->hKbHook = SetWindowsHookExW(WH_KEYBOARD_LL, yw__vc_ll_kb_proc, NULL, 0u);
+  yw__vc_publish_cfg(pstC, 0);
+
+  pstCtx->hHookReadyEvt = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (NULL != pstCtx->hHookReadyEvt)
+  {
+    pstC->hHookThread =
+        CreateThread(NULL, 0u, yw__vc_hook_thread_proc, (LPVOID)pstCtx, 0u, &pstC->dwHookTid);
+  }
+  if (NULL != pstC->hHookThread)
+  {
+    (void)WaitForSingleObject(pstCtx->hHookReadyEvt, 2000u);
+  }
+  else
+  {
+    pstC->dwHookTid = 0u;
+    /* 线程未创建时释放线程那份引用，保证零泄漏（UI 侧仍持有 1 份） */
+    yw__vc_hook_ctx_release(pstCtx);
+  }
   return pstC;
 }
 
 void yw_win_voice_coord_destroy(dm_io yw_win_voice_coord_t *pstCoord)
 {
+  yw__vc_hook_ctx_st *pstCtx = NULL;
+
   if (NULL == pstCoord)
   {
     return;
@@ -567,17 +843,58 @@ void yw_win_voice_coord_destroy(dm_io yw_win_voice_coord_t *pstCoord)
   if (NULL != pstCoord->hwndHost)
   {
     (void)KillTimer(pstCoord->hwndHost, YW_VOICE_HOLD_TIMER_ID);
+    (void)KillTimer(pstCoord->hwndHost, YW_VOICE_REHOOK_TIMER_ID);
   }
-  pstCoord->lHookEnabled = 0;
-  if (NULL != pstCoord->hKbHook)
+  pstCoord->bRehookTimerOn = 0;
+
+  pstCtx = pstCoord->pstHookCtx;
+  pstCoord->stPubCfg.bEnabled = 0u;
+  pstCoord->stPubCfg.bVoiceActive = 0u;
+  pstCoord->stPubCfg.u32ResetGen++;
+  if (NULL != pstCtx)
   {
-    (void)UnhookWindowsHookEx(pstCoord->hKbHook);
-    pstCoord->hKbHook = NULL;
+    (void)InterlockedExchange64(&pstCtx->llHookCfgSnap,
+                                (LONG64)yw_win_vc_hook_cfg_pack(&pstCoord->stPubCfg));
+    (void)InterlockedExchange(&pstCtx->lHookStop, 1L);
   }
-  if (g_pstActiveCoord == pstCoord)
+  if (NULL != pstCoord->hHookThread)
   {
-    g_pstActiveCoord = NULL;
+    DWORD dwWait = WAIT_FAILED;
+    if (0u != pstCoord->dwHookTid)
+    {
+      uint32 u32Try = 0u;
+      for (u32Try = 0u; u32Try < 40u; u32Try++)
+      {
+        if (PostThreadMessageW(pstCoord->dwHookTid, WM_QUIT, 0u, 0))
+        {
+          break;
+        }
+        if (WAIT_OBJECT_0 == WaitForSingleObject(pstCoord->hHookThread, 15u))
+        {
+          break;
+        }
+      }
+    }
+    dwWait = WaitForSingleObject(pstCoord->hHookThread, 2000u);
+    (void)CloseHandle(pstCoord->hHookThread);
+    pstCoord->hHookThread = NULL;
+    pstCoord->dwHookTid = 0u;
+    if ((WAIT_OBJECT_0 != dwWait) && (NULL != pstCtx))
+    {
+      (void)InterlockedCompareExchangePointer((PVOID volatile *)&g_pstActiveHookCtx, NULL,
+                                              (PVOID)pstCtx);
+      (void)InterlockedExchange(&pstCtx->lHookAlive, 0L);
+    }
   }
+  else if (NULL != pstCtx)
+  {
+    (void)InterlockedCompareExchangePointer((PVOID volatile *)&g_pstActiveHookCtx, NULL,
+                                            (PVOID)pstCtx);
+    (void)InterlockedExchange(&pstCtx->lHookAlive, 0L);
+  }
+  pstCoord->pstHookCtx = NULL;
+  yw__vc_hook_ctx_release(pstCtx);
+
   if (NULL != pstCoord->pUia)
   {
     (void)IUIAutomation_Release(pstCoord->pUia);
@@ -592,46 +909,152 @@ void yw_win_voice_coord_destroy(dm_io yw_win_voice_coord_t *pstCoord)
   return;
 }
 
+static void yw__vc_reset_ui_transient_and_publish(dm_io yw_win_voice_coord_t *pstCoord)
+{
+  if (NULL != pstCoord->hwndHost)
+  {
+    (void)KillTimer(pstCoord->hwndHost, YW_VOICE_HOLD_TIMER_ID);
+  }
+  pstCoord->stFsm.bHkDown = 0;
+  pstCoord->stFsm.bHkDirty = 0;
+  pstCoord->stFsm.bSuppressNextUp = 0;
+  pstCoord->stFsm.bEnterDown = 0;
+  pstCoord->stFsm.u64HkDownMs = 0u;
+  pstCoord->stFsm.u64HkLastUpMs = 0u;
+  yw__vc_publish_cfg(pstCoord, 1);
+  return;
+}
+
+void yw_win_voice_coord_reset_input_state(dm_io yw_win_voice_coord_t *pstCoord)
+{
+  if (NULL == pstCoord)
+  {
+    return;
+  }
+  yw__vc_reset_ui_transient_and_publish(pstCoord);
+  if (0u != pstCoord->dwHookTid)
+  {
+    (void)PostThreadMessageW(pstCoord->dwHookTid, WM_YW_VC_RESET, 0u, 0);
+  }
+  return;
+}
+
+void yw_win_voice_coord_rehook(dm_io yw_win_voice_coord_t *pstCoord)
+{
+  if (NULL == pstCoord)
+  {
+    return;
+  }
+  pstCoord->u8RehookRetries = 0u;
+  if ((0 != pstCoord->bRehookTimerOn) && (NULL != pstCoord->hwndHost))
+  {
+    (void)KillTimer(pstCoord->hwndHost, YW_VOICE_REHOOK_TIMER_ID);
+  }
+  pstCoord->bRehookTimerOn = 0;
+  yw__vc_reset_ui_transient_and_publish(pstCoord);
+  if (0u != pstCoord->dwHookTid)
+  {
+    (void)PostThreadMessageW(pstCoord->dwHookTid, WM_YW_VC_REHOOK, 0u, 0);
+  }
+  return;
+}
+
+void yw_win_voice_coord_on_rehook_result(dm_io yw_win_voice_coord_t *pstCoord, dm_in int bOk)
+{
+  if (NULL == pstCoord)
+  {
+    return;
+  }
+  if (0 != bOk)
+  {
+    pstCoord->u8RehookRetries = 0u;
+    if ((0 != pstCoord->bRehookTimerOn) && (NULL != pstCoord->hwndHost))
+    {
+      (void)KillTimer(pstCoord->hwndHost, YW_VOICE_REHOOK_TIMER_ID);
+    }
+    pstCoord->bRehookTimerOn = 0;
+    return;
+  }
+  if (pstCoord->u8RehookRetries < (uint8)YW__VC_REHOOK_RETRY_MAX)
+  {
+    pstCoord->u8RehookRetries++;
+    if (NULL != pstCoord->hwndHost)
+    {
+      (void)SetTimer(pstCoord->hwndHost, YW_VOICE_REHOOK_TIMER_ID, YW__VC_REHOOK_RETRY_MS, NULL);
+      pstCoord->bRehookTimerOn = 1;
+    }
+  }
+  else
+  {
+    if ((0 != pstCoord->bRehookTimerOn) && (NULL != pstCoord->hwndHost))
+    {
+      (void)KillTimer(pstCoord->hwndHost, YW_VOICE_REHOOK_TIMER_ID);
+    }
+    pstCoord->bRehookTimerOn = 0;
+  }
+  return;
+}
+
+void yw_win_voice_coord_on_rehook_timer(dm_io yw_win_voice_coord_t *pstCoord)
+{
+  if (NULL == pstCoord)
+  {
+    return;
+  }
+  if (NULL != pstCoord->hwndHost)
+  {
+    (void)KillTimer(pstCoord->hwndHost, YW_VOICE_REHOOK_TIMER_ID);
+  }
+  pstCoord->bRehookTimerOn = 0;
+  if (0u != pstCoord->dwHookTid)
+  {
+    (void)PostThreadMessageW(pstCoord->dwHookTid, WM_YW_VC_REHOOK, 0u, 0);
+  }
+  return;
+}
+
+uint8 yw_win_voice_coord_rehook_retries_get(dm_in const yw_win_voice_coord_t *pstCoord)
+{
+  return (NULL != pstCoord) ? pstCoord->u8RehookRetries : 0u;
+}
+
+int yw_win_voice_coord_rehook_timer_active(dm_in const yw_win_voice_coord_t *pstCoord)
+{
+  return ((NULL != pstCoord) && (0 != pstCoord->bRehookTimerOn)) ? 1 : 0;
+}
+
 void yw_win_voice_coord_sync_config(dm_io yw_win_voice_coord_t *pstCoord, dm_in int bVoiceEnabled,
                                     dm_in const yw_shell_hotkey_st *pstHk, dm_in int bRecordingHk)
 {
   int bWantVoice = ((0 != bVoiceEnabled) && (0 == bRecordingHk)) ? 1 : 0;
   int bHkChanged = 0;
+  int bNeedReset = 0;
 
   if (NULL == pstCoord)
   {
     return;
   }
   yw_shell_hk_fsm_set_config(&pstCoord->stFsm, bVoiceEnabled, pstHk, bRecordingHk);
-  bHkChanged = ((pstCoord->stHookHk.u8Kind != pstCoord->stFsm.stHk.u8Kind) ||
-                (pstCoord->stHookHk.u16Keycode != pstCoord->stFsm.stHk.u16Keycode) ||
-                (pstCoord->stHookHk.u32ModMask != pstCoord->stFsm.stHk.u32ModMask))
+  bHkChanged = ((pstCoord->stPubCfg.u8HkKind != (uint8)(pstCoord->stFsm.stHk.u8Kind & 0x0Fu)) ||
+                (pstCoord->stPubCfg.u16HkKeycode != pstCoord->stFsm.stHk.u16Keycode) ||
+                (pstCoord->stPubCfg.u8HkModMask != (uint8)(pstCoord->stFsm.stHk.u32ModMask & 0x0Fu)))
                    ? 1
                    : 0;
-  pstCoord->stHookHk = pstCoord->stFsm.stHk;
-  pstCoord->lHookEnabled = bWantVoice;
-  pstCoord->lHookRecording = (0 != bRecordingHk) ? 1 : 0;
-  if (0 != bRecordingHk)
+  bNeedReset = ((0 == bWantVoice) || (0 != bRecordingHk) || (0 != bHkChanged)) ? 1 : 0;
+  if ((0 == bWantVoice) && (NULL != pstCoord->hwndHost))
   {
-    yw_win_shift_fsm_init(&pstCoord->stShiftFsm);
+    (void)KillTimer(pstCoord->hwndHost, YW_VOICE_HOLD_TIMER_ID);
   }
-  if ((0 == bWantVoice) || (0 != bHkChanged))
+  yw__vc_publish_cfg(pstCoord, bNeedReset);
+  if ((0 != bNeedReset) && (0u != pstCoord->dwHookTid))
   {
-    pstCoord->lHookSingleModDown = 0;
-    pstCoord->lHookKeyDown = 0;
+    (void)PostThreadMessageW(pstCoord->dwHookTid, WM_YW_VC_RESET, 0u, 0);
   }
-  if (0 == bWantVoice)
+  if ((NULL != pstCoord->pstHookCtx) &&
+      (0L == InterlockedCompareExchange(&pstCoord->pstHookCtx->lHookAlive, 0L, 0L)) &&
+      (0u != pstCoord->dwHookTid))
   {
-    pstCoord->lHookEnterDown = 0;
-    pstCoord->lHookEnterSwallowed = 0;
-    if (NULL != pstCoord->hwndHost)
-    {
-      (void)KillTimer(pstCoord->hwndHost, YW_VOICE_HOLD_TIMER_ID);
-    }
-  }
-  if (NULL == pstCoord->hKbHook)
-  {
-    pstCoord->hKbHook = SetWindowsHookExW(WH_KEYBOARD_LL, yw__vc_ll_kb_proc, NULL, 0u);
+    (void)PostThreadMessageW(pstCoord->dwHookTid, WM_YW_VC_REHOOK, 0u, 0);
   }
   return;
 }
@@ -643,8 +1066,7 @@ void yw_win_voice_coord_set_active(dm_io yw_win_voice_coord_t *pstCoord, dm_in i
     return;
   }
   yw_shell_hk_fsm_set_active(&pstCoord->stFsm, bVoiceActive);
-  pstCoord->lHookVoiceActive =
-      ((0 != pstCoord->stFsm.bVoiceActive) || (0 != pstCoord->stFsm.bVoiceStopping)) ? 1 : 0;
+  yw__vc_publish_cfg(pstCoord, 0);
   return;
 }
 
@@ -656,8 +1078,7 @@ void yw_win_voice_coord_set_stopping(dm_io yw_win_voice_coord_t *pstCoord,
     return;
   }
   yw_shell_hk_fsm_set_stopping(&pstCoord->stFsm, bVoiceStopping);
-  pstCoord->lHookVoiceActive =
-      ((0 != pstCoord->stFsm.bVoiceActive) || (0 != pstCoord->stFsm.bVoiceStopping)) ? 1 : 0;
+  yw__vc_publish_cfg(pstCoord, 0);
   return;
 }
 
@@ -673,7 +1094,7 @@ void yw_win_voice_coord_set_key_interrupt(dm_io yw_win_voice_coord_t *pstCoord, 
     return;
   }
   yw_shell_hk_fsm_set_key_interrupt(&pstCoord->stFsm, bEnable);
-  pstCoord->lHookKeyInterrupt = (0 != pstCoord->stFsm.bKeyInterrupt) ? 1 : 0;
+  yw__vc_publish_cfg(pstCoord, 0);
   return;
 }
 
@@ -688,8 +1109,7 @@ int yw_win_voice_coord_on_voice_state(dm_io yw_win_voice_coord_t *pstCoord, dm_i
   }
   bAccepted =
       yw_shell_hk_fsm_on_voice_state(&pstCoord->stFsm, u8VoiceState, u64CurUtterID, u64EvUtterID);
-  pstCoord->lHookVoiceActive =
-      ((0 != pstCoord->stFsm.bVoiceActive) || (0 != pstCoord->stFsm.bVoiceStopping)) ? 1 : 0;
+  yw__vc_publish_cfg(pstCoord, 0);
   return bAccepted;
 }
 
@@ -712,8 +1132,7 @@ yw_win_hk_act_et yw_win_voice_coord_on_msg(dm_io yw_win_voice_coord_t *pstCoord,
   }
   bWasHkDown = pstCoord->stFsm.bHkDown;
   eAct = yw__vc_hk_feed_vk(&pstCoord->stFsm, u32Vk, bExt, bIsUp, 0, u32Mods, u64NowMs, &bConsume);
-  pstCoord->lHookVoiceActive =
-      ((0 != pstCoord->stFsm.bVoiceActive) || (0 != pstCoord->stFsm.bVoiceStopping)) ? 1 : 0;
+  yw__vc_publish_cfg(pstCoord, 0);
 
   if (YW_SHELL_HK_SINGLE_MOD == pstCoord->stFsm.stHk.u8Kind)
   {
@@ -721,13 +1140,13 @@ yw_win_hk_act_et yw_win_voice_coord_on_msg(dm_io yw_win_voice_coord_t *pstCoord,
         (0 == pstCoord->stFsm.bVoiceActive) && (0 == pstCoord->stFsm.bVoiceLocked) &&
         (0 == pstCoord->stFsm.bVoiceStopping) && (0 == pstCoord->stFsm.bSuppressNextUp))
     {
-      if ((0 == bWasHkDown) && (0 == bIsUp))
+      if ((0 == bWasHkDown) && (0 == bIsUp) && (NULL != pstCoord->hwndHost))
       {
         (void)SetTimer(pstCoord->hwndHost, YW_VOICE_HOLD_TIMER_ID,
                        pstCoord->stFsm.stHk.u16HoldMinMs, NULL);
       }
     }
-    else
+    else if (NULL != pstCoord->hwndHost)
     {
       (void)KillTimer(pstCoord->hwndHost, YW_VOICE_HOLD_TIMER_ID);
     }
@@ -743,10 +1162,12 @@ yw_win_hk_act_et yw_win_voice_coord_on_hold_timer(dm_io yw_win_voice_coord_t *ps
   {
     return YW_HK_ACT_NONE;
   }
-  (void)KillTimer(pstCoord->hwndHost, YW_VOICE_HOLD_TIMER_ID);
+  if (NULL != pstCoord->hwndHost)
+  {
+    (void)KillTimer(pstCoord->hwndHost, YW_VOICE_HOLD_TIMER_ID);
+  }
   eAct = (yw_win_hk_act_et)yw_shell_hk_fsm_poll_hold(&pstCoord->stFsm, GetTickCount64());
-  pstCoord->lHookVoiceActive =
-      ((0 != pstCoord->stFsm.bVoiceActive) || (0 != pstCoord->stFsm.bVoiceStopping)) ? 1 : 0;
+  yw__vc_publish_cfg(pstCoord, 0);
   return eAct;
 }
 
